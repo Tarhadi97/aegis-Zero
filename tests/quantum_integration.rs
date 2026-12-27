@@ -35,7 +35,7 @@ fn test_sovereign_hybrid_encryption_and_tamper_detection() {
 
 #[test]
 fn test_post_quantum_digital_signature() {
-    let (pk, sk) = QuantumSignature::keypair();
+    let (pk, sk) = QuantumSignature::keypair().expect("ML-DSA key generation should succeed");
     let directive = b"PERINTAH RESMI: AKTIFKAN PROTOKOL PERTAHANAN SIBER";
 
     let signature = QuantumSignature::sign(directive, &sk);
@@ -81,7 +81,7 @@ fn test_packet_rejects_truncation_and_wrong_aad() {
 
 #[test]
 fn test_signature_rejects_malformed_bytes() {
-    let (public_key, _) = QuantumSignature::keypair();
+    let (public_key, _) = QuantumSignature::keypair().expect("ML-DSA key generation should succeed");
     assert_eq!(
         QuantumSignature::verify(b"message", b"not-a-valid-signature", &public_key),
         Err(AegisError::InvalidSignature)
@@ -126,16 +126,8 @@ fn test_rejects_non_contributory_x25519_peer_key() {
     let (server_secret, _, kem_public, kem_secret) =
         HybridKeyExchange::generate_server_keys().expect("server key generation should succeed");
     let low_order_peer = PublicKey::from([0u8; 32]);
-    let ciphertext = pqcrypto_mlkem::mlkem1024::encapsulate(&kem_public).1;
-
     assert!(matches!(
-        HybridKeyExchange::decapsulate(
-            &server_secret,
-            &kem_secret,
-            &low_order_peer,
-            &ciphertext,
-            b"test",
-        ),
+        HybridKeyExchange::encapsulate(&low_order_peer, &kem_public, b"test"),
         Err(AegisError::InvalidKeyMaterial)
     ));
 }

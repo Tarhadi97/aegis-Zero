@@ -6,7 +6,6 @@
 //! management, and a network protocol must be supplied by an application.
 
 use aes_gcm::{aead::Aead as AesAead, Aes256Gcm, KeyInit as AesKeyInit, Nonce as AesNonce};
-use blake3::Hasher;
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use pqcrypto_dilithium::dilithium5;
 use pqcrypto_kyber::kyber1024;
@@ -63,11 +62,13 @@ impl SovereignSessionKey {
         ikm.extend_from_slice(quantum_shared);
 
         let aes_layer_key = blake3::derive_key("AEGIS-ZERO/v1/session/aes-256-gcm", &ikm);
-        let chacha_layer_key =
-            blake3::derive_key("AEGIS-ZERO/v1/session/xchacha20-poly1305", &ikm);
+        let chacha_layer_key = blake3::derive_key("AEGIS-ZERO/v1/session/xchacha20-poly1305", &ikm);
         ikm.zeroize();
 
-        Ok(Self { aes_layer_key, chacha_layer_key })
+        Ok(Self {
+            aes_layer_key,
+            chacha_layer_key,
+        })
     }
 
     /// Encrypts with two AEAD layers and independently generated nonces.
@@ -75,7 +76,8 @@ impl SovereignSessionKey {
         validate_message(plaintext, aad)?;
 
         let mut aes_nonce_bytes = [0u8; AES_NONCE_LEN];
-        OsRng.try_fill_bytes(&mut aes_nonce_bytes)
+        OsRng
+            .try_fill_bytes(&mut aes_nonce_bytes)
             .map_err(|_| AegisError::RandomnessUnavailable)?;
 
         let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
@@ -232,7 +234,9 @@ impl HybridKeyExchange {
         }
         let quantum_shared = kyber1024::decapsulate(quantum_ct, server_quantum_sk);
         SovereignSessionKey::derive_hybrid(
-            classical_shared.as_bytes(), quantum_shared.as_bytes(), context,
+            classical_shared.as_bytes(),
+            quantum_shared.as_bytes(),
+            context,
         )
     }
 }

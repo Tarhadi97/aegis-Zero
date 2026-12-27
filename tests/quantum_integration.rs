@@ -8,14 +8,16 @@ fn test_sovereign_hybrid_encryption_and_tamper_detection() {
 
     let (srv_c_sk, srv_c_pk, srv_q_pk, srv_q_sk) = HybridKeyExchange::generate_server_keys();
     let (sender_session, client_c_pk, quantum_ct) =
-        HybridKeyExchange::encapsulate(&srv_c_pk, &srv_q_pk, context).expect("encapsulation should succeed");
+        HybridKeyExchange::encapsulate(&srv_c_pk, &srv_q_pk, context)
+            .expect("encapsulation should succeed");
 
     let mut encrypted_packet = sender_session
         .seal(secret_document, aad)
         .expect("Enkripsi harus berhasil");
 
     let receiver_session =
-        HybridKeyExchange::decapsulate(&srv_c_sk, &srv_q_sk, &client_c_pk, &quantum_ct, context).expect("decapsulation should succeed");
+        HybridKeyExchange::decapsulate(&srv_c_sk, &srv_q_sk, &client_c_pk, &quantum_ct, context)
+            .expect("decapsulation should succeed");
 
     let decrypted = receiver_session
         .open(&encrypted_packet, aad)
@@ -52,14 +54,16 @@ fn test_packet_rejects_truncation_and_wrong_aad() {
     let (server_secret, server_public, kem_public, kem_secret) =
         HybridKeyExchange::generate_server_keys();
     let (sender, client_public, ciphertext) =
-        HybridKeyExchange::encapsulate(&server_public, &kem_public, context).expect("encapsulation should succeed");
+        HybridKeyExchange::encapsulate(&server_public, &kem_public, context)
+            .expect("encapsulation should succeed");
     let receiver = HybridKeyExchange::decapsulate(
         &server_secret,
         &kem_secret,
         &client_public,
         &ciphertext,
         context,
-    ).expect("decapsulation should succeed");
+    )
+    .expect("decapsulation should succeed");
 
     assert_eq!(receiver.open(&[], aad), Err(AegisError::InvalidInputLength));
 
@@ -92,13 +96,24 @@ fn test_rejects_oversized_inputs() {
         HybridKeyExchange::encapsulate(&server_public, &kem_public, context)
             .expect("encapsulation should succeed");
     let receiver = HybridKeyExchange::decapsulate(
-        &server_secret, &kem_secret, &client_public, &ciphertext, context,
-    ).expect("decapsulation should succeed");
+        &server_secret,
+        &kem_secret,
+        &client_public,
+        &ciphertext,
+        context,
+    )
+    .expect("decapsulation should succeed");
 
     let too_large = vec![0u8; aegis_zero::MAX_PLAINTEXT_LEN + 1];
     assert_eq!(sender.seal(&too_large, b""), Err(AegisError::InputTooLarge));
-    assert_eq!(sender.seal(b"x", &vec![0u8; aegis_zero::MAX_AAD_LEN + 1]), Err(AegisError::InputTooLarge));
-    assert_eq!(receiver.open(&vec![0u8; aegis_zero::MAX_PLAINTEXT_LEN + 1], b""), Err(AegisError::InputTooLarge));
+    assert_eq!(
+        sender.seal(b"x", &vec![0u8; aegis_zero::MAX_AAD_LEN + 1]),
+        Err(AegisError::InputTooLarge)
+    );
+    assert_eq!(
+        receiver.open(&vec![0u8; aegis_zero::MAX_PLAINTEXT_LEN + 1], b""),
+        Err(AegisError::InputTooLarge)
+    );
 }
 
 #[test]
@@ -110,7 +125,11 @@ fn test_rejects_non_contributory_x25519_peer_key() {
 
     assert!(matches!(
         HybridKeyExchange::decapsulate(
-            &server_secret, &kem_secret, &low_order_peer, &ciphertext, b"test",
+            &server_secret,
+            &kem_secret,
+            &low_order_peer,
+            &ciphertext,
+            b"test",
         ),
         Err(AegisError::InvalidKeyMaterial)
     ));

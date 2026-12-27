@@ -7,9 +7,8 @@
 
 use aes_gcm::{aead::Aead as AesAead, Aes256Gcm, KeyInit as AesKeyInit, Nonce as AesNonce};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use pqcrypto_mldsa::mldsa87;
-use pqcrypto_mlkem::mlkem1024;
-use pqcrypto_traits::{kem::SharedSecret, sign::DetachedSignature};
+use ml_dsa::{Generate as MlDsaGenerate, MlDsa87, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, Signer as MlDsaSigner, Verifier as MlDsaVerifier};
+use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, ml_kem_1024::{Ciphertext as MlKemCiphertext, DecapsulationKey as MlKemDecapsulationKey, EncapsulationKey as MlKemEncapsulationKey}, MlKem1024};
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -212,14 +211,14 @@ impl HybridKeyExchange {
         (
             X25519Secret,
             X25519Public,
-            mlkem1024::PublicKey,
-            mlkem1024::SecretKey,
+            MlKemEncapsulationKey,
+            MlKemDecapsulationKey,
         ),
         AegisError,
     > {
         let classical_secret = generate_x25519_secret()?;
         let classical_public = X25519Public::from(&classical_secret);
-        let (kem_public, kem_secret) = mlkem1024::keypair();
+        let (kem_secret, kem_public) = MlKem1024::generate_keypair();
         Ok((classical_secret, classical_public, kem_public, kem_secret))
     }
 
@@ -230,9 +229,9 @@ impl HybridKeyExchange {
     /// for a non-contributory peer key, or a key-derivation error.
     pub fn encapsulate(
         server_classical_pk: &X25519Public,
-        server_quantum_pk: &mlkem1024::PublicKey,
+        server_quantum_pk: &MlKemEncapsulationKey,
         context: &[u8],
-    ) -> Result<(SovereignSessionKey, X25519Public, mlkem1024::Ciphertext), AegisError> {
+    ) -> Result<(SovereignSessionKey, X25519Public, MlKemCiphertext), AegisError> {
         validate_context(context)?;
         let client_secret = generate_x25519_secret()?;
         let client_public = X25519Public::from(&client_secret);
@@ -240,10 +239,10 @@ impl HybridKeyExchange {
         if !classical_shared.was_contributory() {
             return Err(AegisError::InvalidKeyMaterial);
         }
-        let (quantum_shared, quantum_ct) = mlkem1024::encapsulate(server_quantum_pk);
+        let (quantum_ct, quantum_shared) = server_quantum_pk.encapsulate();
         let session = SovereignSessionKey::derive_hybrid(
             classical_shared.as_bytes(),
-            quantum_shared.as_bytes(),
+            quantum_shared.as_ref(),
             context,
         )?;
         Ok((session, client_public, quantum_ct))
@@ -256,9 +255,9 @@ impl HybridKeyExchange {
     /// for a non-contributory peer key, or a key-derivation error.
     pub fn decapsulate(
         server_classical_sk: &X25519Secret,
-        server_quantum_sk: &mlkem1024::SecretKey,
+        server_quantum_sk: &MlKemDecapsulationKey,
         client_classical_pk: &X25519Public,
-        quantum_ct: &mlkem1024::Ciphertext,
+        quantum_ct: &MlKemCiphertext,
         context: &[u8],
     ) -> Result<SovereignSessionKey, AegisError> {
         validate_context(context)?;
@@ -266,7 +265,7 @@ impl HybridKeyExchange {
         if !classical_shared.was_contributory() {
             return Err(AegisError::InvalidKeyMaterial);
         }
-        let quantum_shared = mlkem1024::decapsulate(quantum_ct, server_quantum_sk);
+        let quantum_shared = server_quantum_sk.decapsulate(quantum_ct);
         SovereignSessionKey::derive_hybrid(
             classical_shared.as_bytes(),
             quantum_shared.as_bytes(),
@@ -278,14 +277,21 @@ impl HybridKeyExchange {
 pub struct QuantumSignature;
 
 impl QuantumSignature {
-    #[must_use]
-    pub fn keypair() -> (mldsa87::PublicKey, mldsa87::SecretKey) {
-        mldsa87::keypair()
+    /// Generates an ML-DSA-87 signing and verification keypair using the OS RNG.
+    ///
+    /// # Errors
+    /// Returns `RandomnessUnavailable` if the operating-system RNG fails.
+    pub fn keypair() -> Result<(ml_dsa::VerifyingKey<MlDsa87>, MlDsaSigningKey<MlDsa87>), AegisError> {
+        let signing_key = MlDsaSigningKey::<MlDsa87>::try_generate()
+            .map_err(|_| AegisError::RandomnessUnavailable)?;
+        let verifying_key = signing_key.verifying_key();
+        Ok((verifying_key, signing_key))
     }
 
+    /// Signs a message using ML-DSA-87.
     #[must_use]
-    pub fn sign(message: &[u8], sk: &mldsa87::SecretKey) -> Vec<u8> {
-        mldsa87::detached_sign(message, sk).as_bytes().to_vec()
+    pub fn sign(message: &[u8], sk: &MlDsaSigningKey<MlDsa87>) -> Vec<u8> {
+        MlDsaSigner::sign(sk, message).to_vec()
     }
 
     /// Verifies a detached post-quantum signature.
@@ -295,11 +301,11 @@ impl QuantumSignature {
     pub fn verify(
         message: &[u8],
         signature_bytes: &[u8],
-        pk: &mldsa87::PublicKey,
+        pk: &ml_dsa::VerifyingKey<MlDsa87>,
     ) -> Result<(), AegisError> {
-        let sig = DetachedSignature::from_bytes(signature_bytes)
+        let signature = MlDsaSignature::<MlDsa87>::try_from(signature_bytes)
             .map_err(|_| AegisError::InvalidSignature)?;
-        mldsa87::verify_detached_signature(&sig, message, pk)
+        MlDsaVerifier::verify(pk, message, &signature)
             .map_err(|_| AegisError::InvalidSignature)
     }
 }

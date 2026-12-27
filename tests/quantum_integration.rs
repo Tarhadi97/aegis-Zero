@@ -6,7 +6,7 @@ fn test_sovereign_hybrid_encryption_and_tamper_detection() {
     let aad = b"HEADER-METADATA-UNENCRYPTED-BUT-AUTHENTICATED";
     let secret_document = b"RAHASIA NEGARA: KODE OTORISASI INFRASTRUKTUR ENERGI";
 
-    let (srv_c_sk, srv_c_pk, srv_q_pk, srv_q_sk) = HybridKeyExchange::generate_server_keys();
+    let (srv_c_sk, srv_c_pk, srv_q_pk, srv_q_sk) = HybridKeyExchange::generate_server_keys().expect("server key generation should succeed");
     let (sender_session, client_c_pk, quantum_ct) =
         HybridKeyExchange::encapsulate(&srv_c_pk, &srv_q_pk, context)
             .expect("encapsulation should succeed");

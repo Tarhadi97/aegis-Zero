@@ -4,28 +4,47 @@ on:
   push:
     branches: [ "main" ]
   pull_request:
-  schedule:
-    - cron: "17 3 * * 1"
+    branches: [ "main" ]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  semua:
+  build-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-
-      - name: Pasang GHC (pemeriksa Haskell)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ghc
-
-      - name: Semua pemeriksaan (tiga bahasa, uji silang, build situs)
+      - name: Checkout repository (Git SHA-256)
         env:
-          GHC: /usr/bin/ghc
-        run: sh tools/run-all.sh
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then ref="refs/pull/${PR_NUMBER}/merge"; else ref="$REF_NAME"; fi
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$ref"
+          git checkout --detach FETCH_HEAD
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Verify formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-targets --all-features --release
+
+      - name: Build release
+        run: cargo build --all-features --release

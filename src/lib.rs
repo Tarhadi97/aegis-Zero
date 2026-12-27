@@ -80,17 +80,17 @@ impl SovereignSessionKey {
         OsRng.fill_bytes(&mut chacha_nonce_bytes);
         let chacha_nonce = XNonce::from_slice(&chacha_nonce_bytes);
 
-        let layer2_ciphertext = chacha_cipher
-            .encrypt(
-                chacha_nonce,
-                chacha20poly1305::aead::Payload {
-                    msg: &combined_layer1,
-                    aad,
-                },
-            )
-            .map_err(|_| AegisError::EncryptionFailed)?;
-
+        let layer2_result = chacha_cipher.encrypt(
+            chacha_nonce,
+            chacha20poly1305::aead::Payload {
+                msg: &combined_layer1,
+                aad,
+            },
+        );
+        // Clear the intermediate plaintext even if the outer AEAD operation fails.
         combined_layer1.zeroize();
+        let layer2_ciphertext =
+            layer2_result.map_err(|_| AegisError::EncryptionFailed)?;
 
         let mut final_packet = Vec::with_capacity(24 + layer2_ciphertext.len());
         final_packet.extend_from_slice(&chacha_nonce_bytes);
@@ -127,17 +127,17 @@ impl SovereignSessionKey {
         let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
         let aes_nonce = AesNonce::from_slice(aes_nonce_bytes);
 
-        let plaintext = aes_cipher
-            .decrypt(
-                aes_nonce,
-                aes_gcm::aead::Payload {
-                    msg: layer1_ciphertext,
-                    aad,
-                },
-            )
-            .map_err(|_| AegisError::IntegrityViolation)?;
-
+        let plaintext_result = aes_cipher.decrypt(
+            aes_nonce,
+            aes_gcm::aead::Payload {
+                msg: layer1_ciphertext,
+                aad,
+            },
+        );
+        // Clear the decrypted inner packet on both success and authentication failure.
         combined_layer1.zeroize();
+        let plaintext = plaintext_result.map_err(|_| AegisError::IntegrityViolation)?;
+
         Ok(plaintext)
     }
 }

@@ -3,11 +3,13 @@ name: pages
 on:
   push:
     branches: [ "main" ]
-    paths: [ "vault/**", "build/**", "tests/**", "spec/**", ".github/workflows/pages.yml" ]
+    paths:
+      - "Cargo.toml"
+      - "src/**"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
-  actions: read
   contents: read
   pages: write
   id-token: write
@@ -19,18 +21,37 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - name: Uji lalu bangun satu berkas
+      - name: Checkout repository (Git SHA-256)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
         run: |
-          node tests/test_vault.js
-          node tests/test_totp.js
-          node build/build.mjs
-          cat dist/SHA512SUMS
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+          set -euo pipefail
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then ref="refs/pull/${PR_NUMBER}/merge"; else ref="$REF_NAME"; fi
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$ref"
+          git checkout --detach FETCH_HEAD
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build API documentation
+        run: |
+          cargo doc --no-deps --release
+          mkdir -p dist
+          cp -a target/doc/. dist/
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=aegis_zero/index.html"><title>AEGIS Zero documentation</title><a href="aegis_zero/index.html">Open AEGIS Zero documentation</a>' > dist/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
           path: dist
 
@@ -39,7 +60,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
-      url: ${{ steps.d.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - id: d
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+      - id: deploy
+        uses: actions/deploy-pages@v4

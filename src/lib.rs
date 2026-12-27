@@ -89,8 +89,7 @@ impl SovereignSessionKey {
         );
         // Clear the intermediate plaintext even if the outer AEAD operation fails.
         combined_layer1.zeroize();
-        let layer2_ciphertext =
-            layer2_result.map_err(|_| AegisError::EncryptionFailed)?;
+        let layer2_ciphertext = layer2_result.map_err(|_| AegisError::EncryptionFailed)?;
 
         let mut final_packet = Vec::with_capacity(24 + layer2_ciphertext.len());
         final_packet.extend_from_slice(&chacha_nonce_bytes);

@@ -1,0 +1,73 @@
+# AEGIS Zero Threat Model
+
+## Status and scope
+
+This document describes the intended review boundary for the current
+experimental prototype. It is not a security certification, formal proof, or
+claim that the implementation meets a standard.
+
+## Assets
+
+- Confidential plaintext and decrypted application data.
+- X25519 and post-quantum private keys.
+- Ephemeral shared secrets and derived session keys.
+- Ciphertexts, nonces, signatures, public keys, and protocol metadata.
+- Build and release integrity.
+
+## Adversaries
+
+The design should eventually account for:
+- Network attackers who can observe, replay, reorder, truncate, or modify
+  packets.
+- Active attackers who can submit malformed public keys, ciphertexts,
+  signatures, and oversized inputs.
+- Attackers with access to logs, crash dumps, backups, or partially trusted
+  host processes.
+- Supply-chain attackers who compromise dependencies, build actions, or
+  release artifacts.
+- Future cryptanalytic capabilities, including quantum-capable adversaries.
+
+## Security goals
+
+- Confidentiality and integrity of encrypted messages.
+- Authentication of the intended protocol context and message metadata.
+- Robust rejection of malformed or modified inputs.
+- Separation between sessions, peers, protocol versions, and purposes.
+- Protection of long-term and ephemeral secret material where the platform
+  permits it.
+- Reproducible and reviewable builds.
+
+## Out of scope for the current prototype
+
+The current repository does not establish:
+- Peer identity authentication or certificate/key distribution.
+- Replay protection, sequence numbers, or a complete wire protocol.
+- Forward secrecy guarantees across server-key compromise.
+- Resistance to all timing, cache, power, or other side channels.
+- Secure key storage, backup, rotation, revocation, or hardware isolation.
+- Formal hybrid-combiner security or standards compliance.
+- Availability under denial-of-service.
+
+## Required review questions
+
+Before production use, reviewers must verify:
+1. Exact algorithm standards and parameter sets used by every dependency.
+2. A reviewed hybrid combiner and KDF with unambiguous, domain-separated
+   inputs and protocol-version binding.
+3. Nonce uniqueness requirements and safe behavior across process restarts,
+   concurrency, and key reuse.
+4. Explicit packet framing, versioning, lengths, algorithm identifiers, and
+   authenticated metadata.
+5. Rejection of low-order/invalid classical public keys and malformed inputs.
+6. Replay handling and peer authentication at the protocol layer.
+7. Secret zeroization coverage, including temporary buffers and dependency
+   internals, without claiming guarantees the platform cannot provide.
+8. Dependency provenance, lockfile integrity, CI action pinning, and release
+   artifact verification.
+9. Independent cryptographic review, fuzzing, and cross-implementation tests.
+
+## Release gate
+
+Do not advertise the project as production-ready, quantum-safe, certified, or
+compliant until the relevant standards mapping, independent audit, and release
+gates are complete.

@@ -2,8 +2,9 @@
 name = "aegis-zero"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.75"
 license = "Apache-2.0"
-repository = "https://github.com"
+repository = "https://github.com/Tarhadi97/aegis-Zero"
 description = "Hybrid Post-Quantum Zero-Trust Cryptographic Engine for National & Global Infrastructure"
 
 [lib]

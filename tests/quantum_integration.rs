@@ -44,3 +44,45 @@ fn test_post_quantum_digital_signature() {
         Err(AegisError::InvalidSignature)
     );
 }
+
+
+#[test]
+fn test_packet_rejects_truncation_and_wrong_aad() {
+    let context = b"AEGIS-TEST-CONTEXT";
+    let aad = b"authenticated-header";
+    let (server_secret, server_public, kem_public, kem_secret) =
+        HybridKeyExchange::generate_server_keys();
+    let (sender, client_public, ciphertext) =
+        HybridKeyExchange::encapsulate(&server_public, &kem_public, context);
+    let receiver = HybridKeyExchange::decapsulate(
+        &server_secret,
+        &kem_secret,
+        &client_public,
+        &ciphertext,
+        context,
+    );
+
+    assert_eq!(
+        receiver.open(&[], aad),
+        Err(AegisError::InvalidInputLength)
+    );
+
+    let packet = sender.seal(b"payload", aad).expect("seal should succeed");
+    assert_eq!(
+        receiver.open(&packet[..packet.len() - 1], aad),
+        Err(AegisError::InvalidInputLength)
+    );
+    assert_eq!(
+        receiver.open(&packet, b"modified-header"),
+        Err(AegisError::IntegrityViolation)
+    );
+}
+
+#[test]
+fn test_signature_rejects_malformed_bytes() {
+    let (public_key, _) = QuantumSignature::keypair();
+    assert_eq!(
+        QuantumSignature::verify(b"message", b"not-a-valid-signature", &public_key),
+        Err(AegisError::InvalidSignature)
+    );
+}

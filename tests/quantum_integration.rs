@@ -14,8 +14,13 @@ fn test_sovereign_hybrid_encryption_and_tamper_detection() {
         .seal(secret_document, aad)
         .expect("Enkripsi harus berhasil");
 
-    let receiver_session =
-        HybridKeyExchange::decapsulate(&srv_c_sk, &srv_q_sk, &client_c_pk, &quantum_ct, context);
+    let receiver_session = HybridKeyExchange::decapsulate(
+        &srv_c_sk,
+        &srv_q_sk,
+        &client_c_pk,
+        &quantum_ct,
+        context,
+    );
 
     let decrypted = receiver_session
         .open(&encrypted_packet, aad)

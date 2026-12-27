@@ -7,10 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: read
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -37,6 +34,10 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read     # membaca artefak hasil build
+      pages: write      # menerbitkan ke GitHub Pages
+      id-token: write   # bukti asal penerbitan (OIDC) untuk deploy-pages
     environment:
       name: github-pages
       url: ${{ steps.d.outputs.page_url }}

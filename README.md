@@ -1,5 +1,11 @@
 # AEGIS Zero
 
+[![ci](https://github.com/Tarhadi97/aegis-Zero/actions/workflows/ci.yml/badge.svg)](https://github.com/Tarhadi97/aegis-Zero/actions/workflows/ci.yml)
+[![audit](https://github.com/Tarhadi97/aegis-Zero/actions/workflows/audit.yml/badge.svg)](https://github.com/Tarhadi97/aegis-Zero/actions/workflows/audit.yml)
+[![pages](https://github.com/Tarhadi97/aegis-Zero/actions/workflows/pages.yml/badge.svg)](https://github.com/Tarhadi97/aegis-Zero/actions/workflows/pages.yml)
+
+English summary: [`README.en.md`](README.en.md)
+
 Brankas data **tanpa server**. Kamu memasukkan teks atau berkas, halaman mengenkripsinya
 di perangkatmu dan memecah kuncinya menjadi *n* shard. Butuh *k* shard (dan, jika dipilih,
 sebuah sandi) untuk membukanya. Tidak ada akun, tidak ada unggahan, tidak ada jaringan.
@@ -31,8 +37,10 @@ perangkat keras lebih kuat. Kekuatan praktis TOTP dibatasi panjang kode dan jend
 
 ## Cara pakai
 
-**Situs:** buka halaman Pages repo ini, atau unduh `index.html` dan buka di peramban (idealnya mode
-pesawat). Bandingkan SHA-512 berkas dengan `SHA512SUMS` di situs.
+**Situs:** unduh `index.html` dan `SHA512SUMS` dari **Releases**, periksa SHA-512 dan atestasi asalnya
+(langkah lengkap di [`docs/VERIFIKASI.md`](docs/VERIFIKASI.md)), lalu buka berkasnya di peramban (idealnya mode
+pesawat). Halaman Pages juga tersedia, tetapi hash dari server yang sama dengan berkasnya tidak melindungi
+dari server yang dibobol: bandingkan dengan sumber kedua.
 
 **Baris perintah (Rust):**
 
@@ -72,3 +80,7 @@ tidak dibuat. Detail di `THREAT_MODEL.md`.
 - Yang diandalkan: AES-256-GCM, HKDF, HMAC, PBKDF2 dari WebCrypto dan RustCrypto (bukan buatan sendiri).
 - Perangkat yang terinfeksi, shard yang bocor, dan sandi lemah mengalahkan semuanya. Lihat `THREAT_MODEL.md`.
 - Belum diaudit pihak luar. Jangan jadikan satu-satunya pelindung aset bernilai besar.
+
+## Lisensi
+
+Apache-2.0, lihat `LICENSE`.

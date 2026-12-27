@@ -68,8 +68,14 @@ Halaman web:
 CLI Rust: berkas rahasia dibuat dengan izin 0600, tidak menimpa dan tidak mengikuti symlink (kecuali `--force`), batas ukuran baca, sandi hanya
 dari berkas (bukan argumen proses), salinan rahasia dihapus dengan `zeroize`, `#![forbid(unsafe_code)]`.
 
-Pembangunan dan CI: satu berkas HTML deterministik dengan hash; aksi GitHub dikunci pada SHA commit; izin workflow minimal (`contents: read`);
-tidak menyimpan kredensial; tidak ada rahasia di CI; `cargo audit` dengan versi terkunci.
+Pembangunan dan CI: satu berkas HTML deterministik dengan hash; aksi GitHub dikunci pada SHA commit; izin workflow minimal (`contents: read`
+di tingkat workflow, izin tulis hanya di job yang memerlukannya); tidak menyimpan kredensial; tidak ada rahasia di CI;
+`cargo audit` dengan versi terkunci; Dependabot menunda versi baru 7 hari; workflow diperiksa dengan `zizmor`.
+
+Rilis: tag `v*` memicu build ulang, pemeriksaan versi, dan **atestasi asal build** (Sigstore) untuk `index.html`.
+Ini mengikat berkas ke commit dan workflow tertentu, jadi pemalsuan di sisi server atau unduhan terdeteksi.
+Batasnya: tanda tangan Sigstore memakai kurva eliptik (**tidak tahan kuantum**), dan atestasi tidak membuktikan kode bebas bug.
+Workflow rilis ini belum pernah dijalankan di server GitHub saat ditulis.
 
 Operasional (di luar kode): pakai perangkat atau profil peramban khusus, mode pesawat, dan jangan menyimpan semua shard di satu tempat.
 

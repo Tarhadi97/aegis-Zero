@@ -2,7 +2,7 @@
 name = "aegis-zero"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.85"
 license = "Apache-2.0"
 repository = "https://github.com/Tarhadi97/aegis-Zero"
 description = "Experimental hybrid cryptographic library; not production audited"
@@ -14,13 +14,13 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 [dependencies]
 chacha20poly1305 = "0.10"
 aes-gcm = "0.10"
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 blake3 = "1.5"
-pqcrypto-kyber = "0.8"
-pqcrypto-dilithium = "0.5"
+pqcrypto-mlkem = "0.1.1"
+pqcrypto-mldsa = "0.1.2"
 pqcrypto-traits = "0.3"
 zeroize = { version = "1.7", features = ["derive"] }
-rand_core = { version = "0.6", features = ["getrandom"] }
+rand_core = { version = "0.10", features = ["getrandom"] }
 
 [profile.release]
 opt-level = 3

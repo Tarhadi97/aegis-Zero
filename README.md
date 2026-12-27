@@ -67,3 +67,12 @@ peers; bind a unique, authenticated protocol context at the application layer.
 
 See [SECURITY.md](SECURITY.md). Please report suspected vulnerabilities
 privately rather than posting exploit details in a public issue.
+
+
+## Current dependency security blocker
+
+The RustSec audit currently flags the legacy `pqcrypto-mlkem` and
+`pqcrypto-mldsa` dependencies, including FIPS input-validation and signature
+verification issues, and reports the PQClean-backed family as unmaintained.
+These are tracked as release blockers in [the threat model](docs/THREAT_MODEL.md).
+Do not use this prototype for production secrets while these findings remain.

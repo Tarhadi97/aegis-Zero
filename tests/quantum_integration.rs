@@ -45,7 +45,6 @@ fn test_post_quantum_digital_signature() {
     );
 }
 
-
 #[test]
 fn test_packet_rejects_truncation_and_wrong_aad() {
     let context = b"AEGIS-TEST-CONTEXT";
@@ -62,10 +61,7 @@ fn test_packet_rejects_truncation_and_wrong_aad() {
         context,
     );
 
-    assert_eq!(
-        receiver.open(&[], aad),
-        Err(AegisError::InvalidInputLength)
-    );
+    assert_eq!(receiver.open(&[], aad), Err(AegisError::InvalidInputLength));
 
     let packet = sender.seal(b"payload", aad).expect("seal should succeed");
     assert_eq!(

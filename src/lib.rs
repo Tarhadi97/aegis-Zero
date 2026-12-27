@@ -43,6 +43,10 @@ pub struct SovereignSessionKey {
 impl SovereignSessionKey {
     /// Derives independent keys with unambiguous length framing and
     /// separate BLAKE3 derive-key contexts.
+    ///
+    /// # Errors
+    /// Returns `InvalidKeyMaterial` for secrets not exactly 32 bytes, or
+    /// `InputTooLarge` when the context exceeds its limit.
     pub fn derive_hybrid(
         classical_shared: &[u8],
         quantum_shared: &[u8],
@@ -72,6 +76,10 @@ impl SovereignSessionKey {
     }
 
     /// Encrypts with two AEAD layers and independently generated nonces.
+    ///
+    /// # Errors
+    /// Returns `InputTooLarge` for oversized inputs, `RandomnessUnavailable`
+    /// if the OS RNG fails, or `EncryptionFailed` if encryption fails.
     pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         validate_message(plaintext, aad)?;
 
@@ -121,6 +129,10 @@ impl SovereignSessionKey {
     }
 
     /// Authenticates and decrypts a packet, rejecting oversized inputs.
+    ///
+    /// # Errors
+    /// Returns `InputTooLarge` for oversized inputs, `InvalidInputLength` for
+    /// malformed packets, or `IntegrityViolation` when authentication fails.
     pub fn open(&self, packet: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         if aad.len() > MAX_AAD_LEN || packet.len() > MAX_PLAINTEXT_LEN + PACKET_OVERHEAD {
             return Err(AegisError::InputTooLarge);
@@ -198,6 +210,10 @@ impl HybridKeyExchange {
     }
 
     /// Encapsulates to the server public keys and derives a session key.
+    ///
+    /// # Errors
+    /// Returns `InputTooLarge` for an oversized context, `InvalidKeyMaterial`
+    /// for a non-contributory peer key, or a key-derivation error.
     pub fn encapsulate(
         server_classical_pk: &X25519Public,
         server_quantum_pk: &kyber1024::PublicKey,
@@ -220,6 +236,10 @@ impl HybridKeyExchange {
     }
 
     /// Decapsulates and derives the receiver session key.
+    ///
+    /// # Errors
+    /// Returns `InputTooLarge` for an oversized context, `InvalidKeyMaterial`
+    /// for a non-contributory peer key, or a key-derivation error.
     pub fn decapsulate(
         server_classical_sk: &X25519Secret,
         server_quantum_sk: &kyber1024::SecretKey,
@@ -255,6 +275,9 @@ impl QuantumSignature {
     }
 
     /// Verifies a detached post-quantum signature.
+    ///
+    /// # Errors
+    /// Returns `InvalidSignature` if the signature encoding or verification fails.
     pub fn verify(
         message: &[u8],
         signature_bytes: &[u8],

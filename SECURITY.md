@@ -1,21 +1,27 @@
-# Security Policy
+# Keamanan
 
-## Supported Versions
+## Melapor kerentanan
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Jangan buka isu publik. Pakai **Security → Report a vulnerability** di repo ini (pelaporan privat GitHub).
+Sertakan langkah menirukan dan versi (lihat kaki halaman situs: `AEGIS Zero x.y.z · kode: ...`).
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+## Cakupan
 
-## Reporting a Vulnerability
+Dalam cakupan: kesalahan kriptografi pada format wadah/shard, perbedaan perilaku antar implementasi,
+kebocoran data lewat halaman (jaringan, penyimpanan, log), pelanggaran CSP, XSS, dan dependensi rentan.
 
-Use this section to tell people how to report a vulnerability.
+Di luar cakupan: perangkat yang sudah terinfeksi, rekayasa sosial terhadap pemegang shard, sandi lemah
+yang dipilih pengguna.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+## Jaminan dan batas
+
+Lihat `THREAT_MODEL.md`. Tidak ada jaminan "tidak bisa diretas".
+
+## Pengaturan repo yang disarankan (di GitHub)
+
+- Akun: 2FA dengan passkey atau kunci keamanan, bukan SMS.
+- Settings → Code security: nyalakan Dependabot alerts, Dependabot security updates, Secret scanning dan Push protection, Private vulnerability reporting.
+- Settings → Rules → Rulesets (atau Branches): lindungi `main`: blokir force-push dan penghapusan; wajibkan status check `semua` (dari workflow ci) lulus; wajibkan riwayat linear.
+- Settings → Actions → General: Workflow permissions = Read repository contents; matikan "Allow GitHub Actions to create and approve pull requests"; Fork pull request workflows: wajibkan persetujuan untuk semua kontributor luar.
+- Settings → Pages: Source = GitHub Actions, centang Enforce HTTPS.
+- Jangan menaruh rahasia, shard, atau sandi di repo, isu, atau komentar.

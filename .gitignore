@@ -1,7 +1,10 @@
-/target
-**/*.rs.bk
+engine/target/
+dist/
+node_modules/
 *.pem
 *.key
 *.p12
+*.pfx
 .env
-.DS_Store
+*.shard
+shard-aegis*.txt

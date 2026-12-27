@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark light">
+<title>AEGIS Zero: brankas data</title>
+<link rel="icon" href="data:,">
+<style>__CSS__</style>
+</head>
+<body>
+<main>
+<header>
+<svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset=".55" stop-color="#8b5cf6"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs><path d="M32 4 56 13v18c0 15-10 25-24 29C18 56 8 46 8 31V13z" fill="url(#g)"/><path d="M32 17v30M20 28l12 7 12-7" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/></svg>
+<div><h1>AEGIS Zero</h1><p class="sub">Brankas data tanpa server. Semua terjadi di perangkatmu.</p></div>
+</header>
+<button class="chip" id="chip" type="button" aria-expanded="false" aria-controls="selftest"><span class="dot"></span><span id="chiptxt">Uji-diri berjalan…</span></button>
+<ul id="selftest" hidden></ul>
+<p class="hint" id="online" hidden>Perangkat sedang online. Untuk rahasia penting, setelah halaman ini terbuka nyalakan mode pesawat; halaman tetap berfungsi tanpa internet.</p>
+
+<nav role="tablist" aria-label="Menu">
+<button role="tab" id="t-lock" aria-selected="true" aria-controls="p-lock" type="button">Kunci</button>
+<button role="tab" id="t-open" aria-selected="false" aria-controls="p-open" type="button">Buka</button>
+<button role="tab" id="t-totp" aria-selected="false" aria-controls="p-totp" type="button">Pengesah</button>
+<button role="tab" id="t-about" aria-selected="false" aria-controls="p-about" type="button">Tentang</button>
+</nav>
+
+<section class="panel" id="p-lock" role="tabpanel" aria-labelledby="t-lock">
+<h2>Kunci data</h2>
+<p class="hint">Data dienkripsi, kuncinya dipecah jadi beberapa shard. Butuh k dari n shard untuk membukanya.</p>
+<div class="seg" role="group" aria-label="Jenis data">
+<button type="button" id="m-text" aria-pressed="true">Teks</button>
+<button type="button" id="m-file" aria-pressed="false">Berkas</button>
+</div>
+<div id="in-text"><label for="txt">Rahasia</label><textarea id="txt" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Tulis atau tempel di sini"></textarea></div>
+<div id="in-file" hidden><label for="file">Pilih berkas (maks 16 MB)</label><input type="file" id="file"></div>
+<div class="row">
+<div><label for="k">Butuh (k)</label><input type="number" id="k" min="2" max="20" value="3" inputmode="numeric"></div>
+<div><label for="n">Dibagi jadi (n)</label><input type="number" id="n" min="2" max="20" value="5" inputmode="numeric"></div>
+</div>
+<p class="hint">Contoh: 3 dari 5. Hilang 2 shard masih bisa dibuka; dicuri 2 shard belum cukup.</p>
+<label class="check"><input type="checkbox" id="usepass"> Tambah sandi (lapis kedua)</label>
+<div id="passbox" hidden>
+<label for="pass">Sandi</label>
+<input type="password" id="pass" autocomplete="new-password" autocapitalize="off" spellcheck="false">
+<div class="row"><div><label for="plen">Panjang sandi acak</label><select id="plen"><option value="24">24 karakter (120 bit)</option><option value="32" selected>32 karakter (160 bit)</option><option value="40">40 karakter (200 bit)</option></select></div></div>
+<div class="actions"><button type="button" class="btn sm ghost" id="showpass">Tampilkan</button><button type="button" class="btn sm ghost" id="genpass">Buat sandi acak</button></div>
+<p class="hint" id="passhint">Membuka butuh k shard DAN sandi ini. Kehilangan sandi = data tidak bisa dibuka. Pemeriksaan sandi memakai 1.000.000 iterasi, jadi butuh beberapa detik.</p>
+</div>
+<button type="button" class="btn big" id="dolock">Kunci sekarang</button>
+<p class="status" id="lstatus" role="status" aria-live="polite"></p>
+<div id="lresult" hidden>
+<h3>1. Data terkunci</h3>
+<textarea id="ctext" readonly></textarea>
+<div class="actions"><button type="button" class="btn sm" id="ccopy">Salin</button><button type="button" class="btn sm ghost" id="cdl">Unduh .aegis</button></div>
+<h3>2. Shard (simpan di tempat BERBEDA)</h3>
+<ul class="shards" id="shardlist"></ul>
+<div class="actions"><button type="button" class="btn sm ghost" id="sdl">Unduh semua shard (.txt)</button><button type="button" class="btn sm ghost" id="lclear">Bersihkan layar</button></div>
+<div class="note"><b>Penting.</b> Data terkunci boleh disimpan di mana saja. Shard-lah kuncinya: jangan taruh semua di satu tempat, jangan satu akun, jangan satu foto layar. Data dan shard sudah diuji buka otomatis barusan.</div>
+</div>
+<div class="note"><b>Menyimpan seed phrase kripto?</b> Dompet perangkat keras (Ledger, Trezor) tetap pilihan utama. Brankas ini cocok untuk cadangan terenkripsi, bukan pengganti dompet.</div>
+</section>
+
+<section class="panel" id="p-open" role="tabpanel" aria-labelledby="t-open" hidden>
+<h2>Buka data</h2>
+<label for="ctext2">Data terkunci</label>
+<textarea id="ctext2" autocomplete="off" spellcheck="false" placeholder="AEGIS3:..."></textarea>
+<label for="cfile">atau pilih berkas .aegis</label>
+<input type="file" id="cfile" accept=".aegis,.txt,text/plain">
+<p class="hint" id="cinfo"></p>
+<label for="shards">Shard (satu per baris)</label>
+<textarea id="shards" autocomplete="off" spellcheck="false" placeholder="AEGIS3S:3:1:..."></textarea>
+<p class="hint" id="scount"></p>
+<label for="pass2">Sandi (jika data memakainya)</label>
+<input type="password" id="pass2" autocomplete="off" autocapitalize="off" spellcheck="false">
+<button type="button" class="btn big" id="doopen">Buka</button>
+<p class="status" id="ostatus" role="status" aria-live="polite"></p>
+<div id="oresult" hidden>
+<div class="out" id="otext" hidden></div>
+<p id="ofile" hidden></p>
+<div class="actions"><button type="button" class="btn sm" id="ocopy" hidden>Salin</button><button type="button" class="btn sm" id="odl" hidden>Unduh</button><button type="button" class="btn sm ghost" id="oclear">Bersihkan layar</button></div>
+<p class="hint">Hasil otomatis hilang dari layar setelah 5 menit.</p>
+<div id="otwrap" hidden><button type="button" class="btn sm" id="ototp">Muat ke Pengesah</button></div>
+</div>
+</section>
+
+<section class="panel" id="p-totp" role="tabpanel" aria-labelledby="t-totp" hidden>
+<h2>Pengesah (kode 2 langkah)</h2>
+<p class="hint">Pengganti aplikasi pengesah. Kode dihitung di perangkat ini dengan HMAC SHA-1, SHA-256 atau SHA-512 (RFC 6238). Akun hanya ada di memori halaman ini sampai kamu menyimpannya sebagai data terkunci.</p>
+<label for="turi">Tempel URI otpauth://</label>
+<textarea id="turi" class="short" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="otpauth://totp/Nama?secret=..."></textarea>
+<div class="actions"><button type="button" class="btn sm" id="turiadd">Tambah dari URI</button></div>
+<details>
+<summary>Atau isi manual</summary>
+<label for="tname">Nama akun</label>
+<input type="text" id="tname" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80">
+<label for="tsecret">Rahasia (base32)</label>
+<input type="text" id="tsecret" autocomplete="off" autocapitalize="off" spellcheck="false">
+<div class="row">
+<div><label for="talgo">Hash</label><select id="talgo"><option value="SHA1">SHA-1 (paling kompatibel)</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></div>
+<div><label for="tdigits">Digit</label><select id="tdigits"><option>6</option><option>7</option><option>8</option></select></div>
+<div><label for="tperiod">Detik</label><input type="number" id="tperiod" min="10" max="300" value="30" inputmode="numeric"></div>
+</div>
+<div class="actions"><button type="button" class="btn sm" id="tman">Tambah</button><button type="button" class="btn sm ghost" id="tgen">Buat rahasia acak SHA-512</button></div>
+<p class="hint">Rahasia acak dipakai untuk layanan buatanmu sendiri yang menerima SHA-512. Layanan pihak ketiga (Google, bank, dll.) menentukan sendiri algoritmanya, hampir semuanya hanya SHA-1.</p>
+</details>
+<p class="status" id="tstatus" role="status" aria-live="polite"></p>
+<ul class="accts" id="tlist"></ul>
+<div class="actions" id="tbar" hidden><button type="button" class="btn sm" id="tsave">Simpan sebagai data terkunci</button><button type="button" class="btn sm ghost" id="tclear">Hapus semua dari layar</button></div>
+<div class="note"><b>Batas jujur.</b> Kode 2 langkah masih bisa dipancing lewat situs palsu. Kunci keamanan perangkat keras atau passkey lebih kuat. Kalau kode dan sandi ada di perangkat yang sama, perangkat itu yang dikalahkan sekali serang. Jam perangkat harus akurat.</div>
+</section>
+
+<section class="panel" id="p-about" role="tabpanel" aria-labelledby="t-about" hidden>
+<h2>Cara kerja dan batasnya</h2>
+<ul class="plain">
+<li>Semua berjalan di peramban ini. Halaman dilarang membuka koneksi jaringan (aturan CSP <code>connect-src 'none'</code>), jadi datamu tidak keluar.</li>
+<li>Enkripsi AES-256-GCM. Kuncinya acak 256 bit, dipecah dengan Shamir atas GF(256). Kurang dari k shard tidak memberi informasi apa pun tentang kunci.</li>
+<li>Sandi opsional memakai PBKDF2-SHA512 1.000.000 iterasi dan digabung ke kunci dengan HKDF-SHA512. Header terikat ke kunci (komitmen kunci), jadi satu bit berubah membuat data tidak terbuka.</li>
+<li>Ukuran data disamarkan dengan pengisi PADME.</li>
+<li>Pengesah memakai RFC 6238 dengan HMAC SHA-1, SHA-256 atau SHA-512, diuji dengan vektor resmi RFC dan dicocokkan dengan mesin Rust. Spesifikasi ada di <code>spec/TOTP.md</code>.</li>
+<li>Format ditulis di <code>spec/FORMAT.md</code> dan diuji identik oleh tiga implementasi: JavaScript (halaman ini), Rust dan Haskell.</li>
+</ul>
+<h3>Cara memakai dengan aman</h3>
+<ul class="plain">
+<li>Unduh halaman ini, cocokkan SHA-512-nya dengan <code>SHA512SUMS</code> di repo, lalu buka dalam mode pesawat.</li>
+<li>Pakai jendela pribadi atau profil peramban terpisah. Papan ketik HP dan penyimpanan salinan (clipboard) bisa mengingat apa yang kamu ketik atau salin; nonaktifkan saran papan ketik dan hapus riwayat salinan setelah selesai.</li>
+<li>Halaman dibersihkan otomatis setelah 15 menit tanpa aktivitas. Simpan shard dan sandi sebelum itu.</li>
+<li>Halaman menolak dibuka di dalam bingkai situs lain, dan kebijakan keamanan melarang sisipan HTML dinamis (Trusted Types), koneksi jaringan, pekerja latar, dan bingkai.</li>
+</ul>
+<h3>Yang tidak bisa dijanjikan</h3>
+<ul class="plain">
+<li>Tidak ada sistem yang "tidak bisa diretas". Keamanan bergantung pada shard yang tidak bocor dan sandi yang kuat.</li>
+<li>Perangkat yang sudah terinfeksi (keylogger, layar direkam) mengalahkan semua enkripsi.</li>
+<li>Satu shard salah membuat pembukaan gagal tanpa menunjuk siapa yang salah.</li>
+<li>Kode 2 langkah tidak melawan situs tiruan, dan layanan pihak ketiga biasanya hanya menerima SHA-1; SHA-512 berguna untuk layanan yang kamu kendalikan.</li>
+<li>Tidak ada janji "10.000 tahun" atau pembaruan otomatis yang ajaib. Format punya nomor versi, jadi data lama bisa dibuka lalu dikunci ulang dengan algoritma yang lebih baru kelak.</li>
+<li>Ukuran data tetap terlihat kasar. Sandi lemah bisa ditebak oleh penyerang yang memegang k shard dan datanya.</li>
+</ul>
+<p class="hint">Pakai halaman ini dari berkas yang sama (unduh, cek SHA-512), idealnya dalam mode pesawat.</p>
+</section>
+<footer>AEGIS Zero __VERSION__ · kode: <span>__CODEHASH__</span></footer>
+</main>
+<script>__JS__</script>
+</body>
+</html>

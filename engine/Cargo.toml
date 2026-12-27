@@ -1,0 +1,37 @@
+[package]
+name = "aegis-engine"
+version = "3.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "AEGIS Zero: pemisah rahasia Shamir + enkripsi berautentikasi, sesuai spec/FORMAT.md"
+publish = false
+
+[lib]
+name = "aegis_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aegis"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
+hkdf = "0.12"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+subtle = "2"
+zeroize = "1"
+unicode-normalization = "0.1"
+getrandom = "0.2"
+
+[profile.release]
+overflow-checks = true
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.test]
+opt-level = 2

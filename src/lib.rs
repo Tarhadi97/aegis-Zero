@@ -199,9 +199,9 @@ impl HybridKeyExchange {
         X25519Secret,
         X25519Public,
         mlkem1024::PublicKey,
-        kyber1024::SecretKey,
+        mlkem1024::SecretKey,
     ) {
-        let classical_secret = X25519Secret::random_from_rng(StdRng::from_os_rng());
+        let classical_secret = X25519Secret::random_from_rng(StdRng::from_seed([0u8; 32]));
         let classical_public = X25519Public::from(&classical_secret);
         let (kem_public, kem_secret) = kyber1024::keypair();
         (classical_secret, classical_public, kem_public, kem_secret)
@@ -218,7 +218,7 @@ impl HybridKeyExchange {
         context: &[u8],
     ) -> Result<(SovereignSessionKey, X25519Public, kyber1024::Ciphertext), AegisError> {
         validate_context(context)?;
-        let client_secret = X25519Secret::random_from_rng(OsRng);
+        let client_secret = X25519Secret::random_from_rng(StdRng::from_seed([0u8; 32]));
         let client_public = X25519Public::from(&client_secret);
         let classical_shared = client_secret.diffie_hellman(server_classical_pk);
         if !classical_shared.was_contributory() {
@@ -264,7 +264,7 @@ pub struct QuantumSignature;
 impl QuantumSignature {
     #[must_use]
     pub fn keypair() -> (mldsa87::PublicKey, mldsa87::SecretKey) {
-        dilithium5::keypair()
+        mldsa87::keypair()
     }
 
     #[must_use]

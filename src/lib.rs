@@ -7,8 +7,8 @@
 
 use aes_gcm::{aead::Aead as AesAead, Aes256Gcm, KeyInit as AesKeyInit, Nonce as AesNonce};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use pqcrypto_dilithium::dilithium5;
-use pqcrypto_kyber::kyber1024;
+use pqcrypto_mldsa::mldsa87;
+use pqcrypto_mlkem::mlkem1024;
 use pqcrypto_traits::{kem::SharedSecret, sign::DetachedSignature};
 use rand_core::{OsRng, RngCore};
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
@@ -200,7 +200,7 @@ impl HybridKeyExchange {
     pub fn generate_server_keys() -> (
         X25519Secret,
         X25519Public,
-        kyber1024::PublicKey,
+        mlkem1024::PublicKey,
         kyber1024::SecretKey,
     ) {
         let classical_secret = X25519Secret::random_from_rng(OsRng);
@@ -265,7 +265,7 @@ pub struct QuantumSignature;
 
 impl QuantumSignature {
     #[must_use]
-    pub fn keypair() -> (dilithium5::PublicKey, dilithium5::SecretKey) {
+    pub fn keypair() -> (mldsa87::PublicKey, mldsa87::SecretKey) {
         dilithium5::keypair()
     }
 
@@ -281,7 +281,7 @@ impl QuantumSignature {
     pub fn verify(
         message: &[u8],
         signature_bytes: &[u8],
-        pk: &dilithium5::PublicKey,
+        pk: &mldsa87::PublicKey,
     ) -> Result<(), AegisError> {
         let sig = DetachedSignature::from_bytes(signature_bytes)
             .map_err(|_| AegisError::InvalidSignature)?;

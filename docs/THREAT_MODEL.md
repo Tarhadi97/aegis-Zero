@@ -52,8 +52,10 @@ The current repository does not establish:
 
 Before production use, reviewers must verify:
 1. Exact algorithm standards and parameter sets used by every dependency.
-2. A reviewed hybrid combiner and KDF with unambiguous, domain-separated
-   inputs and protocol-version binding.
+2. A formally reviewed hybrid combiner and KDF with unambiguous,
+   domain-separated inputs, protocol-version binding, and documented entropy
+   assumptions. The current BLAKE3 derive-key construction is experimental and
+   is not a substitute for a reviewed hybrid combiner.
 3. Nonce uniqueness requirements and safe behavior across process restarts,
    concurrency, and key reuse.
 4. Explicit packet framing, versioning, lengths, algorithm identifiers, and
@@ -65,6 +67,9 @@ Before production use, reviewers must verify:
 8. Dependency provenance, lockfile integrity, CI action pinning, and release
    artifact verification.
 9. Independent cryptographic review, fuzzing, and cross-implementation tests.
+10. Migration and conformance testing for final NIST ML-KEM and ML-DSA APIs;
+    the present Kyber/Dilithium dependencies must not be labeled standards-
+    compliant without evidence.
 
 ## Release gate
 

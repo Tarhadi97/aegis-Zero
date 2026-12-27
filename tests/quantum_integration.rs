@@ -103,13 +103,15 @@ fn test_rejects_oversized_inputs() {
 
 #[test]
 fn test_rejects_non_contributory_x25519_peer_key() {
-    use x25519_dalek::{PublicKey, StaticSecret};
-    let (server_secret, _, kem_public, _) = HybridKeyExchange::generate_server_keys();
+    use x25519_dalek::PublicKey;
+    let (server_secret, _, kem_public, kem_secret) = HybridKeyExchange::generate_server_keys();
     let low_order_peer = PublicKey::from([0u8; 32]);
-    let (_, _, kem_secret) = {
-        let (pk, sk) = pqcrypto_kyber::kyber1024::keypair();
-        (pk, sk, sk)
-    };
     let ciphertext = pqcrypto_kyber::kyber1024::encapsulate(&kem_public).1;
-    let _ = (server_secret, kem_secret, ciphertext, StaticSecret::from([7u8; 32]), low_order_peer);
+
+    assert!(matches!(
+        HybridKeyExchange::decapsulate(
+            &server_secret, &kem_secret, &low_order_peer, &ciphertext, b"test",
+        ),
+        Err(AegisError::InvalidKeyMaterial)
+    ));
 }

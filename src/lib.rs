@@ -9,7 +9,7 @@ use blake3::Hasher;
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use pqcrypto_dilithium::dilithium5;
 use pqcrypto_kyber::kyber1024;
-use pqcrypto_traits::sign::DetachedSignature;
+use pqcrypto_traits::{kem::SharedSecret, sign::DetachedSignature};
 use rand_core::{OsRng, RngCore};
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop};

@@ -79,10 +79,15 @@ impl SovereignSessionKey {
             .map_err(|_| AegisError::RandomnessUnavailable)?;
 
         let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
-        let layer1_ciphertext = aes_cipher.encrypt(
-            AesNonce::from_slice(&aes_nonce_bytes),
-            aes_gcm::aead::Payload { msg: plaintext, aad },
-        ).map_err(|_| AegisError::EncryptionFailed)?;
+        let layer1_ciphertext = aes_cipher
+            .encrypt(
+                AesNonce::from_slice(&aes_nonce_bytes),
+                aes_gcm::aead::Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
+            .map_err(|_| AegisError::EncryptionFailed)?;
 
         let mut inner_packet = Vec::with_capacity(AES_NONCE_LEN + layer1_ciphertext.len());
         inner_packet.extend_from_slice(&aes_nonce_bytes);
@@ -97,7 +102,10 @@ impl SovereignSessionKey {
         let chacha_cipher = XChaCha20Poly1305::new((&self.chacha_layer_key).into());
         let outer_result = chacha_cipher.encrypt(
             XNonce::from_slice(&chacha_nonce_bytes),
-            chacha20poly1305::aead::Payload { msg: &inner_packet, aad },
+            chacha20poly1305::aead::Payload {
+                msg: &inner_packet,
+                aad,
+            },
         );
         inner_packet.zeroize();
         let outer_ciphertext = outer_result.map_err(|_| AegisError::EncryptionFailed)?;
@@ -121,10 +129,15 @@ impl SovereignSessionKey {
 
         let (outer_nonce, outer_ciphertext) = packet.split_at(XCHACHA_NONCE_LEN);
         let chacha_cipher = XChaCha20Poly1305::new((&self.chacha_layer_key).into());
-        let mut inner_packet = chacha_cipher.decrypt(
-            XNonce::from_slice(outer_nonce),
-            chacha20poly1305::aead::Payload { msg: outer_ciphertext, aad },
-        ).map_err(|_| AegisError::IntegrityViolation)?;
+        let mut inner_packet = chacha_cipher
+            .decrypt(
+                XNonce::from_slice(outer_nonce),
+                chacha20poly1305::aead::Payload {
+                    msg: outer_ciphertext,
+                    aad,
+                },
+            )
+            .map_err(|_| AegisError::IntegrityViolation)?;
 
         if inner_packet.len() < AES_NONCE_LEN + AEAD_TAG_LEN
             || inner_packet.len() > MAX_PLAINTEXT_LEN + AES_NONCE_LEN + AEAD_TAG_LEN
@@ -137,7 +150,10 @@ impl SovereignSessionKey {
         let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
         let plaintext_result = aes_cipher.decrypt(
             AesNonce::from_slice(inner_nonce),
-            aes_gcm::aead::Payload { msg: inner_ciphertext, aad },
+            aes_gcm::aead::Payload {
+                msg: inner_ciphertext,
+                aad,
+            },
         );
         inner_packet.zeroize();
         let plaintext = plaintext_result.map_err(|_| AegisError::IntegrityViolation)?;
@@ -149,7 +165,9 @@ impl SovereignSessionKey {
 }
 
 fn validate_context(context: &[u8]) -> Result<(), AegisError> {
-    if context.len() > MAX_CONTEXT_LEN { return Err(AegisError::InputTooLarge); }
+    if context.len() > MAX_CONTEXT_LEN {
+        return Err(AegisError::InputTooLarge);
+    }
     Ok(())
 }
 
@@ -166,7 +184,10 @@ impl HybridKeyExchange {
     /// Generates server keys. The PQ dependency performs its own RNG calls.
     #[must_use]
     pub fn generate_server_keys() -> (
-        X25519Secret, X25519Public, kyber1024::PublicKey, kyber1024::SecretKey,
+        X25519Secret,
+        X25519Public,
+        kyber1024::PublicKey,
+        kyber1024::SecretKey,
     ) {
         let classical_secret = X25519Secret::random_from_rng(OsRng);
         let classical_public = X25519Public::from(&classical_secret);
@@ -189,7 +210,9 @@ impl HybridKeyExchange {
         }
         let (quantum_shared, quantum_ct) = kyber1024::encapsulate(server_quantum_pk);
         let session = SovereignSessionKey::derive_hybrid(
-            classical_shared.as_bytes(), quantum_shared.as_bytes(), context,
+            classical_shared.as_bytes(),
+            quantum_shared.as_bytes(),
+            context,
         )?;
         Ok((session, client_public, quantum_ct))
     }

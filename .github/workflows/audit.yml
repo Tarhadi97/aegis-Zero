@@ -1,0 +1,25 @@
+name: audit
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  push:
+    paths: [ "engine/Cargo.lock", "engine/Cargo.toml", ".github/workflows/audit.yml" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Audit dependensi Rust (basis data RustSec)
+        working-directory: engine
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit

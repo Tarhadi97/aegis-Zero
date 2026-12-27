@@ -6,16 +6,10 @@
 
 use aes_gcm::{aead::Aead as AesAead, Aes256Gcm, KeyInit as AesKeyInit, Nonce as AesNonce};
 use blake3::Hasher;
-use chacha20poly1305::{aead::Aead as ChaChaAead, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use pqcrypto_dilithium::dilithium5;
 use pqcrypto_kyber::kyber1024;
-use pqcrypto_traits::kem::{
-    Ciphertext as KemCiphertext, PublicKey as KemPublicKey, SecretKey as KemSecretKey,
-    SharedSecret as KemSharedSecret,
-};
-use pqcrypto_traits::sign::{
-    DetachedSignature, PublicKey as SignPublicKey, SecretKey as SignSecretKey,
-};
+use pqcrypto_traits::sign::DetachedSignature;
 use rand_core::{OsRng, RngCore};
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -57,6 +51,10 @@ impl SovereignSessionKey {
         }
     }
 
+    /// Encrypts plaintext and authenticates the associated data.
+    ///
+    /// # Errors
+    /// Returns `EncryptionFailed` if an AEAD operation fails.
     pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
         let mut aes_nonce_bytes = [0u8; 12];
@@ -101,6 +99,11 @@ impl SovereignSessionKey {
         Ok(final_packet)
     }
 
+    /// Authenticates and decrypts a packet using the supplied associated data.
+    ///
+    /// # Errors
+    /// Returns `InvalidInputLength` for truncated packets and `IntegrityViolation`
+    /// when authentication fails.
     pub fn open(&self, packet: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         if packet.len() < 24 + 16 + 12 + 16 {
             return Err(AegisError::InvalidInputLength);
@@ -149,10 +152,10 @@ impl HybridKeyExchange {
         kyber1024::PublicKey,
         kyber1024::SecretKey,
     ) {
-        let classical_sk = X25519Secret::random_from_rng(OsRng);
-        let classical_pk = X25519Public::from(&classical_sk);
-        let (quantum_pk, quantum_sk) = kyber1024::keypair();
-        (classical_sk, classical_pk, quantum_pk, quantum_sk)
+        let classical_secret = X25519Secret::random_from_rng(OsRng);
+        let classical_public = X25519Public::from(&classical_secret);
+        let (kem_public, kem_secret) = kyber1024::keypair();
+        (classical_secret, classical_public, kem_public, kem_secret)
     }
 
     #[must_use]
@@ -161,9 +164,9 @@ impl HybridKeyExchange {
         server_quantum_pk: &kyber1024::PublicKey,
         context: &[u8],
     ) -> (SovereignSessionKey, X25519Public, kyber1024::Ciphertext) {
-        let client_classical_sk = X25519Secret::random_from_rng(OsRng);
-        let client_classical_pk = X25519Public::from(&client_classical_sk);
-        let classical_shared = client_classical_sk.diffie_hellman(server_classical_pk);
+        let client_secret = X25519Secret::random_from_rng(OsRng);
+        let client_public = X25519Public::from(&client_secret);
+        let classical_shared = client_secret.diffie_hellman(server_classical_pk);
 
         let (quantum_shared, quantum_ct) = kyber1024::encapsulate(server_quantum_pk);
 
@@ -173,7 +176,7 @@ impl HybridKeyExchange {
             context,
         );
 
-        (session_key, client_classical_pk, quantum_ct)
+        (session_key, client_public, quantum_ct)
     }
 
     #[must_use]
@@ -208,6 +211,10 @@ impl QuantumSignature {
         dilithium5::detached_sign(message, sk).as_bytes().to_vec()
     }
 
+    /// Verifies a detached post-quantum signature.
+    ///
+    /// # Errors
+    /// Returns `InvalidSignature` for malformed or invalid signatures.
     pub fn verify(
         message: &[u8],
         signature_bytes: &[u8],

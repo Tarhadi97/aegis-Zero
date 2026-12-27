@@ -81,7 +81,8 @@ fn test_packet_rejects_truncation_and_wrong_aad() {
 
 #[test]
 fn test_signature_rejects_malformed_bytes() {
-    let (public_key, _) = QuantumSignature::keypair().expect("ML-DSA key generation should succeed");
+    let (public_key, _) =
+        QuantumSignature::keypair().expect("ML-DSA key generation should succeed");
     assert_eq!(
         QuantumSignature::verify(b"message", b"not-a-valid-signature", &public_key),
         Err(AegisError::InvalidSignature)

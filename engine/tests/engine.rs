@@ -353,3 +353,25 @@ fn randomness_differs_and_large_data_roundtrips() {
     assert_eq!(o.name, "besar.bin");
     assert!(hex(&l.container[..4]) == "41454733");
 }
+
+#[test]
+fn id_salt_nonce_selalu_acak_dan_tidak_nol() {
+    // Penjaga regresi: salt, nonce, dan id wadah harus berasal dari rng, tidak boleh tersisa nol
+    // atau berulang. (Di container::lock buffer-nya dimulai dari nol lalu langsung diisi rng.fill;
+    // tes ini membuktikannya pada keluaran nyata dengan OsRng.)
+    let mut ids = std::collections::HashSet::new();
+    let mut salts = std::collections::HashSet::new();
+    let mut nonces = std::collections::HashSet::new();
+    for _ in 0..64 {
+        let c = lock(&input(b"x", 2, 3, None, None), &mut OsRng)
+            .unwrap()
+            .container;
+        let (id, salt, nonce) = (c[12..20].to_vec(), c[20..36].to_vec(), c[36..48].to_vec());
+        assert!(id.iter().any(|&b| b != 0), "id nol");
+        assert!(salt.iter().any(|&b| b != 0), "salt nol");
+        assert!(nonce.iter().any(|&b| b != 0), "nonce nol");
+        assert!(ids.insert(id), "id berulang");
+        assert!(salts.insert(salt), "salt berulang");
+        assert!(nonces.insert(nonce), "nonce berulang");
+    }
+}

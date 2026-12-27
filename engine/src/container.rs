@@ -86,6 +86,8 @@ pub fn lock(inp: &LockInput, rng: &mut dyn Rng) -> Result<Locked> {
     let mut s = Zeroizing::new([0u8; 32]);
     rng.fill(&mut *s)?;
     let ys = shamir::split(&s, k, n, rng)?;
+    // Buffer awal nol langsung diisi rng (OsRng di CLI, getRandomValues di JS): bukan nilai tetap.
+    // Dijaga tes id_salt_nonce_selalu_acak_dan_tidak_nol.
     let (mut id, mut salt, mut nonce) = ([0u8; 8], [0u8; 16], [0u8; 12]);
     rng.fill(&mut id)?;
     rng.fill(&mut salt)?;

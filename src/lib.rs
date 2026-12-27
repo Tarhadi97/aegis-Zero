@@ -208,7 +208,6 @@ impl HybridKeyExchange {
     /// # Errors
     /// Returns `RandomnessUnavailable` if operating-system randomness for
     /// the X25519 secret cannot be obtained.
-    #[must_use]
     pub fn generate_server_keys() -> Result<
         (
             X25519Secret,

@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::all, clippy::pedantic)]
 
-//! # aegis-Zero Core Engine
-//! Mesin kriptografi hibrida tahan kuantum (Post-Quantum) dengan enkripsi berlapis.
+//! Experimental hybrid cryptographic primitives for AEGIS Zero.
+//! This is not a complete secure channel: identity, replay defense, key
+//! management, and a network protocol must be supplied by an application.
 
 use aes_gcm::{aead::Aead as AesAead, Aes256Gcm, KeyInit as AesKeyInit, Nonce as AesNonce};
 use blake3::Hasher;
@@ -14,12 +15,24 @@ use rand_core::{OsRng, RngCore};
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+pub const MAX_PLAINTEXT_LEN: usize = 16 * 1024 * 1024;
+pub const MAX_AAD_LEN: usize = 64 * 1024;
+pub const MAX_CONTEXT_LEN: usize = 1024;
+
+const AES_NONCE_LEN: usize = 12;
+const XCHACHA_NONCE_LEN: usize = 24;
+const AEAD_TAG_LEN: usize = 16;
+const PACKET_OVERHEAD: usize = XCHACHA_NONCE_LEN + AEAD_TAG_LEN + AES_NONCE_LEN + AEAD_TAG_LEN;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum AegisError {
     EncryptionFailed,
     IntegrityViolation,
     InvalidSignature,
     InvalidInputLength,
+    InputTooLarge,
+    InvalidKeyMaterial,
+    RandomnessUnavailable,
 }
 
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -29,127 +42,131 @@ pub struct SovereignSessionKey {
 }
 
 impl SovereignSessionKey {
-    #[must_use]
-    pub fn derive_hybrid(classical_shared: &[u8], quantum_shared: &[u8], context: &[u8]) -> Self {
-        let mut hasher_aes = Hasher::new();
-        hasher_aes.update(b"AEGIS-ZERO-LAYER1-AES256GCM-V1");
-        hasher_aes.update(context);
-        hasher_aes.update(classical_shared);
-        hasher_aes.update(quantum_shared);
-        let aes_layer_key = *hasher_aes.finalize().as_bytes();
-
-        let mut hasher_chacha = Hasher::new();
-        hasher_chacha.update(b"AEGIS-ZERO-LAYER2-XCHACHA20-V1");
-        hasher_chacha.update(context);
-        hasher_chacha.update(quantum_shared);
-        hasher_chacha.update(classical_shared);
-        let chacha_layer_key = *hasher_chacha.finalize().as_bytes();
-
-        Self {
-            aes_layer_key,
-            chacha_layer_key,
+    /// Derives independent keys with unambiguous length framing and
+    /// separate BLAKE3 derive-key contexts.
+    pub fn derive_hybrid(
+        classical_shared: &[u8],
+        quantum_shared: &[u8],
+        context: &[u8],
+    ) -> Result<Self, AegisError> {
+        if classical_shared.len() != 32 || quantum_shared.len() != 32 {
+            return Err(AegisError::InvalidKeyMaterial);
         }
+        validate_context(context)?;
+
+        let mut ikm = Vec::with_capacity(80 + context.len());
+        ikm.extend_from_slice(&(context.len() as u64).to_be_bytes());
+        ikm.extend_from_slice(context);
+        ikm.extend_from_slice(&(classical_shared.len() as u64).to_be_bytes());
+        ikm.extend_from_slice(classical_shared);
+        ikm.extend_from_slice(&(quantum_shared.len() as u64).to_be_bytes());
+        ikm.extend_from_slice(quantum_shared);
+
+        let aes_layer_key = blake3::derive_key("AEGIS-ZERO/v1/session/aes-256-gcm", &ikm);
+        let chacha_layer_key =
+            blake3::derive_key("AEGIS-ZERO/v1/session/xchacha20-poly1305", &ikm);
+        ikm.zeroize();
+
+        Ok(Self { aes_layer_key, chacha_layer_key })
     }
 
-    /// Encrypts plaintext and authenticates the associated data.
-    ///
-    /// # Errors
-    /// Returns `EncryptionFailed` if an AEAD operation fails.
+    /// Encrypts with two AEAD layers and independently generated nonces.
     pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
+        validate_message(plaintext, aad)?;
+
+        let mut aes_nonce_bytes = [0u8; AES_NONCE_LEN];
+        OsRng.try_fill_bytes(&mut aes_nonce_bytes)
+            .map_err(|_| AegisError::RandomnessUnavailable)?;
+
         let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
-        let mut aes_nonce_bytes = [0u8; 12];
-        OsRng.fill_bytes(&mut aes_nonce_bytes);
-        let aes_nonce = AesNonce::from_slice(&aes_nonce_bytes);
+        let layer1_ciphertext = aes_cipher.encrypt(
+            AesNonce::from_slice(&aes_nonce_bytes),
+            aes_gcm::aead::Payload { msg: plaintext, aad },
+        ).map_err(|_| AegisError::EncryptionFailed)?;
 
-        let layer1_ciphertext = aes_cipher
-            .encrypt(
-                aes_nonce,
-                aes_gcm::aead::Payload {
-                    msg: plaintext,
-                    aad,
-                },
-            )
-            .map_err(|_| AegisError::EncryptionFailed)?;
+        let mut inner_packet = Vec::with_capacity(AES_NONCE_LEN + layer1_ciphertext.len());
+        inner_packet.extend_from_slice(&aes_nonce_bytes);
+        inner_packet.extend_from_slice(&layer1_ciphertext);
 
-        let mut combined_layer1 = Vec::with_capacity(12 + layer1_ciphertext.len());
-        combined_layer1.extend_from_slice(&aes_nonce_bytes);
-        combined_layer1.extend_from_slice(&layer1_ciphertext);
+        let mut chacha_nonce_bytes = [0u8; XCHACHA_NONCE_LEN];
+        if OsRng.try_fill_bytes(&mut chacha_nonce_bytes).is_err() {
+            inner_packet.zeroize();
+            return Err(AegisError::RandomnessUnavailable);
+        }
 
         let chacha_cipher = XChaCha20Poly1305::new((&self.chacha_layer_key).into());
-        let mut chacha_nonce_bytes = [0u8; 24];
-        OsRng.fill_bytes(&mut chacha_nonce_bytes);
-        let chacha_nonce = XNonce::from_slice(&chacha_nonce_bytes);
-
-        let layer2_result = chacha_cipher.encrypt(
-            chacha_nonce,
-            chacha20poly1305::aead::Payload {
-                msg: &combined_layer1,
-                aad,
-            },
+        let outer_result = chacha_cipher.encrypt(
+            XNonce::from_slice(&chacha_nonce_bytes),
+            chacha20poly1305::aead::Payload { msg: &inner_packet, aad },
         );
-        // Clear the intermediate plaintext even if the outer AEAD operation fails.
-        combined_layer1.zeroize();
-        let layer2_ciphertext = layer2_result.map_err(|_| AegisError::EncryptionFailed)?;
+        inner_packet.zeroize();
+        let outer_ciphertext = outer_result.map_err(|_| AegisError::EncryptionFailed)?;
 
-        let mut final_packet = Vec::with_capacity(24 + layer2_ciphertext.len());
-        final_packet.extend_from_slice(&chacha_nonce_bytes);
-        final_packet.extend_from_slice(&layer2_ciphertext);
-
-        Ok(final_packet)
+        let mut packet = Vec::with_capacity(XCHACHA_NONCE_LEN + outer_ciphertext.len());
+        packet.extend_from_slice(&chacha_nonce_bytes);
+        packet.extend_from_slice(&outer_ciphertext);
+        aes_nonce_bytes.zeroize();
+        chacha_nonce_bytes.zeroize();
+        Ok(packet)
     }
 
-    /// Authenticates and decrypts a packet using the supplied associated data.
-    ///
-    /// # Errors
-    /// Returns `InvalidInputLength` for truncated packets and `IntegrityViolation`
-    /// when authentication fails.
+    /// Authenticates and decrypts a packet, rejecting oversized inputs.
     pub fn open(&self, packet: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
-        if packet.len() < 24 + 16 + 12 + 16 {
+        if aad.len() > MAX_AAD_LEN || packet.len() > MAX_PLAINTEXT_LEN + PACKET_OVERHEAD {
+            return Err(AegisError::InputTooLarge);
+        }
+        if packet.len() < PACKET_OVERHEAD {
             return Err(AegisError::InvalidInputLength);
         }
 
-        let (chacha_nonce_bytes, layer2_ciphertext) = packet.split_at(24);
+        let (outer_nonce, outer_ciphertext) = packet.split_at(XCHACHA_NONCE_LEN);
         let chacha_cipher = XChaCha20Poly1305::new((&self.chacha_layer_key).into());
-        let chacha_nonce = XNonce::from_slice(chacha_nonce_bytes);
+        let mut inner_packet = chacha_cipher.decrypt(
+            XNonce::from_slice(outer_nonce),
+            chacha20poly1305::aead::Payload { msg: outer_ciphertext, aad },
+        ).map_err(|_| AegisError::IntegrityViolation)?;
 
-        let mut combined_layer1 = chacha_cipher
-            .decrypt(
-                chacha_nonce,
-                chacha20poly1305::aead::Payload {
-                    msg: layer2_ciphertext,
-                    aad,
-                },
-            )
-            .map_err(|_| AegisError::IntegrityViolation)?;
+        if inner_packet.len() < AES_NONCE_LEN + AEAD_TAG_LEN
+            || inner_packet.len() > MAX_PLAINTEXT_LEN + AES_NONCE_LEN + AEAD_TAG_LEN
+        {
+            inner_packet.zeroize();
+            return Err(AegisError::InvalidInputLength);
+        }
 
-        let (aes_nonce_bytes, layer1_ciphertext) = combined_layer1.split_at(12);
+        let (inner_nonce, inner_ciphertext) = inner_packet.split_at(AES_NONCE_LEN);
         let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
-        let aes_nonce = AesNonce::from_slice(aes_nonce_bytes);
-
         let plaintext_result = aes_cipher.decrypt(
-            aes_nonce,
-            aes_gcm::aead::Payload {
-                msg: layer1_ciphertext,
-                aad,
-            },
+            AesNonce::from_slice(inner_nonce),
+            aes_gcm::aead::Payload { msg: inner_ciphertext, aad },
         );
-        // Clear the decrypted inner packet on both success and authentication failure.
-        combined_layer1.zeroize();
+        inner_packet.zeroize();
         let plaintext = plaintext_result.map_err(|_| AegisError::IntegrityViolation)?;
-
+        if plaintext.len() > MAX_PLAINTEXT_LEN {
+            return Err(AegisError::InputTooLarge);
+        }
         Ok(plaintext)
     }
+}
+
+fn validate_context(context: &[u8]) -> Result<(), AegisError> {
+    if context.len() > MAX_CONTEXT_LEN { return Err(AegisError::InputTooLarge); }
+    Ok(())
+}
+
+fn validate_message(plaintext: &[u8], aad: &[u8]) -> Result<(), AegisError> {
+    if plaintext.len() > MAX_PLAINTEXT_LEN || aad.len() > MAX_AAD_LEN {
+        return Err(AegisError::InputTooLarge);
+    }
+    Ok(())
 }
 
 pub struct HybridKeyExchange;
 
 impl HybridKeyExchange {
+    /// Generates server keys. The PQ dependency performs its own RNG calls.
     #[must_use]
     pub fn generate_server_keys() -> (
-        X25519Secret,
-        X25519Public,
-        kyber1024::PublicKey,
-        kyber1024::SecretKey,
+        X25519Secret, X25519Public, kyber1024::PublicKey, kyber1024::SecretKey,
     ) {
         let classical_secret = X25519Secret::random_from_rng(OsRng);
         let classical_public = X25519Public::from(&classical_secret);
@@ -157,42 +174,42 @@ impl HybridKeyExchange {
         (classical_secret, classical_public, kem_public, kem_secret)
     }
 
-    #[must_use]
+    /// Encapsulates to the server public keys and derives a session key.
     pub fn encapsulate(
         server_classical_pk: &X25519Public,
         server_quantum_pk: &kyber1024::PublicKey,
         context: &[u8],
-    ) -> (SovereignSessionKey, X25519Public, kyber1024::Ciphertext) {
+    ) -> Result<(SovereignSessionKey, X25519Public, kyber1024::Ciphertext), AegisError> {
+        validate_context(context)?;
         let client_secret = X25519Secret::random_from_rng(OsRng);
         let client_public = X25519Public::from(&client_secret);
         let classical_shared = client_secret.diffie_hellman(server_classical_pk);
-
+        if !classical_shared.was_contributory() {
+            return Err(AegisError::InvalidKeyMaterial);
+        }
         let (quantum_shared, quantum_ct) = kyber1024::encapsulate(server_quantum_pk);
-
-        let session_key = SovereignSessionKey::derive_hybrid(
-            classical_shared.as_bytes(),
-            quantum_shared.as_bytes(),
-            context,
-        );
-
-        (session_key, client_public, quantum_ct)
+        let session = SovereignSessionKey::derive_hybrid(
+            classical_shared.as_bytes(), quantum_shared.as_bytes(), context,
+        )?;
+        Ok((session, client_public, quantum_ct))
     }
 
-    #[must_use]
+    /// Decapsulates and derives the receiver session key.
     pub fn decapsulate(
         server_classical_sk: &X25519Secret,
         server_quantum_sk: &kyber1024::SecretKey,
         client_classical_pk: &X25519Public,
         quantum_ct: &kyber1024::Ciphertext,
         context: &[u8],
-    ) -> SovereignSessionKey {
+    ) -> Result<SovereignSessionKey, AegisError> {
+        validate_context(context)?;
         let classical_shared = server_classical_sk.diffie_hellman(client_classical_pk);
+        if !classical_shared.was_contributory() {
+            return Err(AegisError::InvalidKeyMaterial);
+        }
         let quantum_shared = kyber1024::decapsulate(quantum_ct, server_quantum_sk);
-
         SovereignSessionKey::derive_hybrid(
-            classical_shared.as_bytes(),
-            quantum_shared.as_bytes(),
-            context,
+            classical_shared.as_bytes(), quantum_shared.as_bytes(), context,
         )
     }
 }
@@ -211,9 +228,6 @@ impl QuantumSignature {
     }
 
     /// Verifies a detached post-quantum signature.
-    ///
-    /// # Errors
-    /// Returns `InvalidSignature` for malformed or invalid signatures.
     pub fn verify(
         message: &[u8],
         signature_bytes: &[u8],

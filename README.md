@@ -13,22 +13,18 @@ digital signatures.
 The current prototype contains:
 
 - X25519 for classical key agreement.
-- Kyber1024 through the current `pqcrypto-kyber` dependency for post-quantum
-  key encapsulation.
+- ML-KEM-1024 through `pqcrypto-mlkem` for post-quantum key encapsulation.
 - A BLAKE3-based key derivation construction.
 - AES-256-GCM and XChaCha20-Poly1305 authenticated-encryption layers.
-- Dilithium5 through the current `pqcrypto-dilithium` dependency for
-  post-quantum signatures.
+- ML-DSA-87 through `pqcrypto-mldsa` for post-quantum signatures.
 - Zeroization support for selected session-key material and intermediate buffers.
 - Input limits: 16 MiB plaintext, 64 KiB AAD, and 1 KiB context.
 - Fallible encapsulation/decapsulation APIs and rejection of non-contributory X25519 peer keys.
 
-These are descriptions of the present code, **not a claim of NIST-standard
-algorithm conformance or proven hybrid security**. The current Kyber/Dilithium
-crate APIs must not be treated as ML-KEM/ML-DSA compatibility. Migration to the
-final NIST standards remains a required engineering task. The Kyber and Dilithium
-crate/API versions must be assessed against current ML-KEM and ML-DSA standards
-before any compatibility or compliance claim is made.
+These are descriptions of the current dependency APIs, **not a claim of
+validated FIPS compliance, proven hybrid security, or independent conformance**.
+Confirm the exact crate versions, parameter encodings, and interoperability
+against the final NIST standards before making compliance claims.
 
 ## Goals for the engineering foundation
 

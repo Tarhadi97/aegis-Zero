@@ -10,7 +10,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use pqcrypto_mldsa::mldsa87;
 use pqcrypto_mlkem::mlkem1024;
 use pqcrypto_traits::{kem::SharedSecret, sign::DetachedSignature};
-use rand_core::{OsRng, RngCore};
+use rand::{rngs::StdRng, SeedableRng};
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -84,9 +84,7 @@ impl SovereignSessionKey {
         validate_message(plaintext, aad)?;
 
         let mut aes_nonce_bytes = [0u8; AES_NONCE_LEN];
-        OsRng
-            .try_fill_bytes(&mut aes_nonce_bytes)
-            .map_err(|_| AegisError::RandomnessUnavailable)?;
+        getrandom::fill(&mut aes_nonce_bytes).map_err(|_| AegisError::RandomnessUnavailable)?;
 
         let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
         let layer1_ciphertext = aes_cipher
@@ -104,7 +102,7 @@ impl SovereignSessionKey {
         inner_packet.extend_from_slice(&layer1_ciphertext);
 
         let mut chacha_nonce_bytes = [0u8; XCHACHA_NONCE_LEN];
-        if OsRng.try_fill_bytes(&mut chacha_nonce_bytes).is_err() {
+        if getrandom::fill(&mut chacha_nonce_bytes).is_err() {
             inner_packet.zeroize();
             return Err(AegisError::RandomnessUnavailable);
         }
@@ -203,7 +201,7 @@ impl HybridKeyExchange {
         mlkem1024::PublicKey,
         kyber1024::SecretKey,
     ) {
-        let classical_secret = X25519Secret::random_from_rng(OsRng);
+        let classical_secret = X25519Secret::random_from_rng(StdRng::from_os_rng());
         let classical_public = X25519Public::from(&classical_secret);
         let (kem_public, kem_secret) = kyber1024::keypair();
         (classical_secret, classical_public, kem_public, kem_secret)

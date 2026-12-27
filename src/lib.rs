@@ -191,7 +191,10 @@ fn validate_message(plaintext: &[u8], aad: &[u8]) -> Result<(), AegisError> {
 
 fn generate_x25519_secret() -> Result<X25519Secret, AegisError> {
     let mut secret_bytes = [0u8; 32];
-    getrandom::fill(&mut secret_bytes).map_err(|_| AegisError::RandomnessUnavailable)?;
+    if getrandom::fill(&mut secret_bytes).is_err() {
+        secret_bytes.zeroize();
+        return Err(AegisError::RandomnessUnavailable);
+    }
     let secret = X25519Secret::from(secret_bytes);
     secret_bytes.zeroize();
     Ok(secret)
@@ -201,16 +204,23 @@ pub struct HybridKeyExchange;
 
 impl HybridKeyExchange {
     /// Generates server keys. The PQ dependency performs its own RNG calls.
+    ///
+    /// # Errors
+    /// Returns `RandomnessUnavailable` if operating-system randomness for
+    /// the X25519 secret cannot be obtained.
     #[must_use]
-    pub fn generate_server_keys() -> Result<(
-        X25519Secret,
-        X25519Public,
-        mlkem1024::PublicKey,
-        mlkem1024::SecretKey,
-    ), AegisError> {
+    pub fn generate_server_keys() -> Result<
+        (
+            X25519Secret,
+            X25519Public,
+            mlkem1024::PublicKey,
+            mlkem1024::SecretKey,
+        ),
+        AegisError,
+    > {
         let classical_secret = generate_x25519_secret()?;
         let classical_public = X25519Public::from(&classical_secret);
-        let (kem_public, kem_secret) = kyber1024::keypair();
+        let (kem_public, kem_secret) = mlkem1024::keypair();
         Ok((classical_secret, classical_public, kem_public, kem_secret))
     }
 
@@ -221,17 +231,17 @@ impl HybridKeyExchange {
     /// for a non-contributory peer key, or a key-derivation error.
     pub fn encapsulate(
         server_classical_pk: &X25519Public,
-        server_quantum_pk: &kyber1024::PublicKey,
+        server_quantum_pk: &mlkem1024::PublicKey,
         context: &[u8],
-    ) -> Result<(SovereignSessionKey, X25519Public, kyber1024::Ciphertext), AegisError> {
+    ) -> Result<(SovereignSessionKey, X25519Public, mlkem1024::Ciphertext), AegisError> {
         validate_context(context)?;
-        let client_secret = X25519Secret::random_from_rng(StdRng::from_seed([0u8; 32]));
+        let client_secret = generate_x25519_secret()?;
         let client_public = X25519Public::from(&client_secret);
         let classical_shared = client_secret.diffie_hellman(server_classical_pk);
         if !classical_shared.was_contributory() {
             return Err(AegisError::InvalidKeyMaterial);
         }
-        let (quantum_shared, quantum_ct) = kyber1024::encapsulate(server_quantum_pk);
+        let (quantum_shared, quantum_ct) = mlkem1024::encapsulate(server_quantum_pk);
         let session = SovereignSessionKey::derive_hybrid(
             classical_shared.as_bytes(),
             quantum_shared.as_bytes(),
@@ -247,9 +257,9 @@ impl HybridKeyExchange {
     /// for a non-contributory peer key, or a key-derivation error.
     pub fn decapsulate(
         server_classical_sk: &X25519Secret,
-        server_quantum_sk: &kyber1024::SecretKey,
+        server_quantum_sk: &mlkem1024::SecretKey,
         client_classical_pk: &X25519Public,
-        quantum_ct: &kyber1024::Ciphertext,
+        quantum_ct: &mlkem1024::Ciphertext,
         context: &[u8],
     ) -> Result<SovereignSessionKey, AegisError> {
         validate_context(context)?;
@@ -257,7 +267,7 @@ impl HybridKeyExchange {
         if !classical_shared.was_contributory() {
             return Err(AegisError::InvalidKeyMaterial);
         }
-        let quantum_shared = kyber1024::decapsulate(quantum_ct, server_quantum_sk);
+        let quantum_shared = mlkem1024::decapsulate(quantum_ct, server_quantum_sk);
         SovereignSessionKey::derive_hybrid(
             classical_shared.as_bytes(),
             quantum_shared.as_bytes(),
@@ -275,8 +285,8 @@ impl QuantumSignature {
     }
 
     #[must_use]
-    pub fn sign(message: &[u8], sk: &dilithium5::SecretKey) -> Vec<u8> {
-        dilithium5::detached_sign(message, sk).as_bytes().to_vec()
+    pub fn sign(message: &[u8], sk: &mldsa87::SecretKey) -> Vec<u8> {
+        mldsa87::detached_sign(message, sk).as_bytes().to_vec()
     }
 
     /// Verifies a detached post-quantum signature.
@@ -290,7 +300,7 @@ impl QuantumSignature {
     ) -> Result<(), AegisError> {
         let sig = DetachedSignature::from_bytes(signature_bytes)
             .map_err(|_| AegisError::InvalidSignature)?;
-        dilithium5::verify_detached_signature(&sig, message, pk)
+        mldsa87::verify_detached_signature(&sig, message, pk)
             .map_err(|_| AegisError::InvalidSignature)
     }
 }

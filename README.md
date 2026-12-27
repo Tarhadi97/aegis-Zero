@@ -19,10 +19,14 @@ The current prototype contains:
 - AES-256-GCM and XChaCha20-Poly1305 authenticated-encryption layers.
 - Dilithium5 through the current `pqcrypto-dilithium` dependency for
   post-quantum signatures.
-- Zeroization support for selected session-key material.
+- Zeroization support for selected session-key material and intermediate buffers.
+- Input limits: 16 MiB plaintext, 64 KiB AAD, and 1 KiB context.
+- Fallible encapsulation/decapsulation APIs and rejection of non-contributory X25519 peer keys.
 
 These are descriptions of the present code, **not a claim of NIST-standard
-algorithm conformance or proven hybrid security**. The Kyber and Dilithium
+algorithm conformance or proven hybrid security**. The current Kyber/Dilithium
+crate APIs must not be treated as ML-KEM/ML-DSA compatibility. Migration to the
+final NIST standards remains a required engineering task. The Kyber and Dilithium
 crate/API versions must be assessed against current ML-KEM and ML-DSA standards
 before any compatibility or compliance claim is made.
 
@@ -46,8 +50,8 @@ cargo test --all-targets --all-features
 cargo build --all-features --release
 ```
 
-For a reproducible dependency graph, commit `Cargo.lock` and use
-`cargo --locked` in CI.
+CI currently resolves dependencies and uses `--locked` within each job. A
+reviewed, committed `Cargo.lock` is still required for reproducible releases.
 
 ## Repository structure
 
@@ -55,6 +59,13 @@ For a reproducible dependency graph, commit `Cargo.lock` and use
 - `tests/` — integration tests.
 - `.github/workflows/` — CI and security automation.
 - `SECURITY.md` — vulnerability reporting and security status.
+
+## API compatibility note
+
+The hybrid `encapsulate` and `decapsulate` functions now return
+`Result`; callers must handle failures. The session-key derivation API also
+returns `Result`. Do not use a fixed context across unrelated protocols or
+peers; bind a unique, authenticated protocol context at the application layer.
 
 ## Security reporting
 

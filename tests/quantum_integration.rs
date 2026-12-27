@@ -124,7 +124,7 @@ fn test_rejects_non_contributory_x25519_peer_key() {
     use x25519_dalek::PublicKey;
     let (server_secret, _, kem_public, kem_secret) = HybridKeyExchange::generate_server_keys();
     let low_order_peer = PublicKey::from([0u8; 32]);
-    let ciphertext = pqcrypto_kyber::kyber1024::encapsulate(&kem_public).1;
+    let ciphertext = pqcrypto_mlkem::mlkem1024::encapsulate(&kem_public).1;
 
     assert!(matches!(
         HybridKeyExchange::decapsulate(

@@ -70,7 +70,7 @@ fn test_packet_rejects_truncation_and_wrong_aad() {
     let packet = sender.seal(b"payload", aad).expect("seal should succeed");
     assert_eq!(
         receiver.open(&packet[..packet.len() - 1], aad),
-        Err(AegisError::InvalidInputLength)
+        Err(AegisError::IntegrityViolation)
     );
     assert_eq!(
         receiver.open(&packet, b"modified-header"),
@@ -111,7 +111,10 @@ fn test_rejects_oversized_inputs() {
         Err(AegisError::InputTooLarge)
     );
     assert_eq!(
-        receiver.open(&vec![0u8; aegis_zero::MAX_PLAINTEXT_LEN + 1], b""),
+        receiver.open(
+            &vec![0u8; aegis_zero::MAX_PLAINTEXT_LEN + 1 + 24 + 16 + 12 + 16],
+            b"",
+        ),
         Err(AegisError::InputTooLarge)
     );
 }

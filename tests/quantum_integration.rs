@@ -92,7 +92,7 @@ fn test_signature_rejects_malformed_bytes() {
 fn test_rejects_oversized_inputs() {
     let context = b"AEGIS-TEST-CONTEXT";
     let (server_secret, server_public, kem_public, kem_secret) =
-        HybridKeyExchange::generate_server_keys();
+        HybridKeyExchange::generate_server_keys().expect("server key generation should succeed");
     let (sender, client_public, ciphertext) =
         HybridKeyExchange::encapsulate(&server_public, &kem_public, context)
             .expect("encapsulation should succeed");
@@ -123,7 +123,8 @@ fn test_rejects_oversized_inputs() {
 #[test]
 fn test_rejects_non_contributory_x25519_peer_key() {
     use x25519_dalek::PublicKey;
-    let (server_secret, _, kem_public, kem_secret) = HybridKeyExchange::generate_server_keys();
+    let (server_secret, _, kem_public, kem_secret) =
+        HybridKeyExchange::generate_server_keys().expect("server key generation should succeed");
     let low_order_peer = PublicKey::from([0u8; 32]);
     let ciphertext = pqcrypto_mlkem::mlkem1024::encapsulate(&kem_public).1;
 

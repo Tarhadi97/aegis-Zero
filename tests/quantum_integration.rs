@@ -123,7 +123,7 @@ fn test_rejects_oversized_inputs() {
 #[test]
 fn test_rejects_non_contributory_x25519_peer_key() {
     use x25519_dalek::PublicKey;
-    let (server_secret, _, kem_public, kem_secret) =
+    let (_, _, kem_public, _) =
         HybridKeyExchange::generate_server_keys().expect("server key generation should succeed");
     let low_order_peer = PublicKey::from([0u8; 32]);
     assert!(matches!(

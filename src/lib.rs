@@ -7,8 +7,18 @@
 
 use aes_gcm::{aead::Aead as AesAead, Aes256Gcm, KeyInit as AesKeyInit, Nonce as AesNonce};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use ml_dsa::{Keypair as MlDsaKeypair, MlDsa87, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, Signer as MlDsaSigner, Verifier as MlDsaVerifier};
-use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, ml_kem_1024::{Ciphertext as MlKemCiphertext, DecapsulationKey as MlKemDecapsulationKey, EncapsulationKey as MlKemEncapsulationKey}, MlKem1024};
+use ml_dsa::{
+    Keypair as MlDsaKeypair, MlDsa87, Signature as MlDsaSignature, Signer as MlDsaSigner,
+    SigningKey as MlDsaSigningKey, Verifier as MlDsaVerifier,
+};
+use ml_kem::{
+    kem::{Decapsulate, Encapsulate, Kem},
+    ml_kem_1024::{
+        Ciphertext as MlKemCiphertext, DecapsulationKey as MlKemDecapsulationKey,
+        EncapsulationKey as MlKemEncapsulationKey,
+    },
+    MlKem1024,
+};
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -281,7 +291,8 @@ impl QuantumSignature {
     ///
     /// # Errors
     /// Returns `RandomnessUnavailable` if the operating-system RNG fails.
-    pub fn keypair() -> Result<(ml_dsa::VerifyingKey<MlDsa87>, MlDsaSigningKey<MlDsa87>), AegisError> {
+    pub fn keypair() -> Result<(ml_dsa::VerifyingKey<MlDsa87>, MlDsaSigningKey<MlDsa87>), AegisError>
+    {
         let signing_key = MlDsaSigningKey::<MlDsa87>::try_generate()
             .map_err(|_| AegisError::RandomnessUnavailable)?;
         let verifying_key = signing_key.verifying_key();
@@ -305,7 +316,6 @@ impl QuantumSignature {
     ) -> Result<(), AegisError> {
         let signature = MlDsaSignature::<MlDsa87>::try_from(signature_bytes)
             .map_err(|_| AegisError::InvalidSignature)?;
-        MlDsaVerifier::verify(pk, message, &signature)
-            .map_err(|_| AegisError::InvalidSignature)
+        MlDsaVerifier::verify(pk, message, &signature).map_err(|_| AegisError::InvalidSignature)
     }
 }

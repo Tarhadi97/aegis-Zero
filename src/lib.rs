@@ -10,7 +10,6 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use pqcrypto_mldsa::mldsa87;
 use pqcrypto_mlkem::mlkem1024;
 use pqcrypto_traits::{kem::SharedSecret, sign::DetachedSignature};
-use rand::{rngs::StdRng, SeedableRng};
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -190,21 +189,29 @@ fn validate_message(plaintext: &[u8], aad: &[u8]) -> Result<(), AegisError> {
     Ok(())
 }
 
+fn generate_x25519_secret() -> Result<X25519Secret, AegisError> {
+    let mut secret_bytes = [0u8; 32];
+    getrandom::fill(&mut secret_bytes).map_err(|_| AegisError::RandomnessUnavailable)?;
+    let secret = X25519Secret::from(secret_bytes);
+    secret_bytes.zeroize();
+    Ok(secret)
+}
+
 pub struct HybridKeyExchange;
 
 impl HybridKeyExchange {
     /// Generates server keys. The PQ dependency performs its own RNG calls.
     #[must_use]
-    pub fn generate_server_keys() -> (
+    pub fn generate_server_keys() -> Result<(
         X25519Secret,
         X25519Public,
         mlkem1024::PublicKey,
         mlkem1024::SecretKey,
-    ) {
-        let classical_secret = X25519Secret::random_from_rng(StdRng::from_seed([0u8; 32]));
+    ), AegisError> {
+        let classical_secret = generate_x25519_secret()?;
         let classical_public = X25519Public::from(&classical_secret);
         let (kem_public, kem_secret) = kyber1024::keypair();
-        (classical_secret, classical_public, kem_public, kem_secret)
+        Ok((classical_secret, classical_public, kem_public, kem_secret))
     }
 
     /// Encapsulates to the server public keys and derives a session key.

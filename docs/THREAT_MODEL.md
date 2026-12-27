@@ -76,3 +76,25 @@ Before production use, reviewers must verify:
 Do not advertise the project as production-ready, quantum-safe, certified, or
 compliant until the relevant standards mapping, independent audit, and release
 gates are complete.
+
+
+## Dependency audit findings (2026-12)
+
+The current RustSec audit reports the following issues in the legacy
+`pqcrypto-*` dependency family:
+
+- `RUSTSEC-2026-0585`: `pqcrypto-mlkem` does not perform all FIPS 203 input
+  checks required for encapsulation and decapsulation.
+- `RUSTSEC-2026-0586`: the AVX2 ML-DSA verifier in `pqcrypto-mldsa` can accept
+  non-conforming signatures and reject a class of valid signatures.
+- `RUSTSEC-2026-0657`: `pqcrypto-mldsa::sign_ctx` can return uninitialized
+  heap memory for contexts longer than 255 bytes.
+- The RustSec database also marks the PQClean-backed `pqcrypto-*` crates as
+  unmaintained.
+
+These findings are release blockers. Do not suppress them with audit ignores
+or claim a clean audit. The preferred migration targets are the maintained
+RustCrypto `ml-kem` and `ml-dsa` crates, subject to API migration, test-vector
+validation, dependency review, and independent security review. Until that
+migration is complete and re-audited, this project remains experimental and
+must not be used for production secrets.

@@ -1,7 +1,47 @@
-/target
+
+# ==========================================
+# AEGIS VAULT - GIT IGNORE CONFIGURATION
+# ==========================================
+
+# Rust build artifacts
+/target/
 **/*.rs.bk
+
+# Environment configuration
+.env
+.env.*
+!.env.example
+
+# Private keys and certificates
 *.pem
 *.key
 *.p12
-.env
+*.pfx
+*.jks
+
+# Secret and credential files
+secrets/
+credentials/
+*.secret
+
+# Operating system files
 .DS_Store
+Thumbs.db
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Temporary and backup files
+*.tmp
+*.bak
+*.log
+
+# Compiled binaries
+*.exe
+*.dll
+*.so
+*.dylib

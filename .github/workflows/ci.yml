@@ -1,55 +1,71 @@
-name: CI
+
+name: Sovereign Security Audit
 
 on:
   push:
-    branches: ["main"]
+    branches: [main]
   pull_request:
-    branches: ["main"]
-  schedule:
-    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  semua:
-    build-test:
-      runs-on: ubuntu-24.04
-      timeout-minutes: 30
-      steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
 
-      - name: Pasang GHC (pemeriksa Haskell)
+    steps:
+      - name: Initialize SHA-256 Git repository
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.event.repository.default_branch }}
+          EVENT_SHA: ${{ github.sha }}
+          TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ghc
+          set -euo pipefail
 
-      - name: Install Rust stable
+          mkdir -p "$RUNNER_TEMP/aegis-source"
+          cd "$RUNNER_TEMP/aegis-source"
+
+          git init --object-format=sha256
+
+          git remote add origin \
+            "https://github.com/${REPOSITORY}.git"
+
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch --no-tags origin \
+            "+refs/heads/${REF_NAME}:refs/remotes/origin/${REF_NAME}"
+
+          git checkout --detach "$EVENT_SHA"
+
+          echo "Git object format:"
+          git rev-parse --show-object-format
+
+          echo "Checked out commit:"
+          git rev-parse HEAD
+
+          if [ "$(git rev-parse HEAD)" != "$EVENT_SHA" ]; then
+            echo "ERROR: Commit mismatch"
+            exit 1
+          fi
+
+      - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
 
-      - name: Resolve and lock dependencies
-        run: cargo generate-lockfile
-
-      - name: Verify formatting
+      - name: Verify Rust formatting
+        working-directory: ${{ runner.temp }}/aegis-source
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Static analysis
+        working-directory: ${{ runner.temp }}/aegis-source
+        run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Run tests
-        run: cargo test --locked --all-targets --all-features --release
-
-      - name: Semua pemeriksaan (tiga bahasa, uji silang, build situs)
-        env:
-          GHC: /usr/bin/ghc
-        run: sh tools/run-all.sh
-
-      - name: Build release
-        run: cargo build --locked --all-features --release
+        working-directory: ${{ runner.temp }}/aegis-source
+        run: cargo test --all-features

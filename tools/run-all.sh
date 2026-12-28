@@ -3,8 +3,10 @@
 # Perlu: cargo, ghc, node (python3 + playwright hanya untuk uji peramban lokal).
 set -eu
 cd "$(dirname "$0")/.."
-OUT="${TMPDIR:-/tmp}/aegis-out"
-rm -rf "$OUT" && mkdir -p "$OUT/hs"
+# Folder kerja acak dan sekali pakai (nama tetap di /tmp bisa dibajak atau bentrok dengan pengguna lain).
+OUT="$(mktemp -d "${TMPDIR:-/tmp}/aegis-out.XXXXXX")"
+trap '[ -n "${KEEP_OUT:-}" ] || rm -rf "$OUT"' EXIT
+mkdir -p "$OUT/hs"
 CARGO_FLAGS="--locked"
 RS=engine/target/release/aegis
 HS="$OUT/aegis-check"

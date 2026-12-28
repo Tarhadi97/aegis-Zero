@@ -70,7 +70,8 @@ dari berkas (bukan argumen proses), salinan rahasia dihapus dengan `zeroize`, `#
 
 Pembangunan dan CI: satu berkas HTML deterministik dengan hash; aksi GitHub dikunci pada SHA commit; izin workflow minimal (`contents: read`
 di tingkat workflow, izin tulis hanya di job yang memerlukannya); tidak menyimpan kredensial; tidak ada rahasia di CI;
-`cargo audit` dengan versi terkunci; Dependabot menunda versi baru 7 hari; workflow diperiksa dengan `zizmor`.
+`cargo audit` dengan versi terkunci; versi Rust di `ci` dikunci (lint tidak berubah sendiri); folder kerja uji acak dan sekali pakai;
+Dependabot menunda versi baru 7 hari; workflow diperiksa dengan `zizmor`.
 
 Rilis: tag `v*` memicu build ulang, pemeriksaan versi, dan **atestasi asal build** (Sigstore) untuk `index.html`.
 Ini mengikat berkas ke commit dan workflow tertentu, jadi pemalsuan di sisi server atau unduhan terdeteksi.

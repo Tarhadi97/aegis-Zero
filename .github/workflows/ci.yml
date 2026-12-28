@@ -29,7 +29,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ghc
 
+      # Versi Rust dikunci supaya aturan lint (clippy) tidak berubah sendiri dan merahkan CI.
+      # Naikkan versi ini dengan sengaja, lalu pastikan ci hijau.
+      - name: Pasang Rust 1.97.0 (dikunci)
+        run: rustup toolchain install 1.97.0 --profile minimal --component clippy --component rustfmt
+
       - name: Semua pemeriksaan (tiga bahasa, uji silang, build situs)
         env:
           GHC: /usr/bin/ghc
+          RUSTUP_TOOLCHAIN: "1.97.0"
         run: sh tools/run-all.sh

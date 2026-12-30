@@ -615,16 +615,12 @@ mod tests {
     #[test]
     fn each_direction_has_its_own_keys() {
         let (client, server) = channel();
-        assert_eq!(client.send.aes_key, server.receive.aes_key);
-        assert_eq!(client.send.chacha_key, server.receive.chacha_key);
-        assert_eq!(client.receive.aes_key, server.send.aes_key);
-        assert_eq!(client.receive.chacha_key, server.send.chacha_key);
+        assert_eq!(client.send.aead_key, server.receive.aead_key);
+        assert_eq!(client.receive.aead_key, server.send.aead_key);
 
         let keys = [
-            client.send.aes_key,
-            client.send.chacha_key,
-            client.receive.aes_key,
-            client.receive.chacha_key,
+            client.send.aead_key,
+            client.receive.aead_key,
             client.channel_binding,
         ];
         for (i, key) in keys.iter().enumerate() {

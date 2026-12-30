@@ -301,3 +301,64 @@ fn identity_keys_can_be_stored_and_reloaded() {
         Some(AegisError::InvalidInputLength)
     );
 }
+
+#[test]
+fn aad_exact_limit_is_accepted_and_limit_plus_one_is_rejected() {
+    use aegis_zero::MAX_AAD_LEN;
+
+    let (mut client, mut server) = channel(&identity());
+    let boundary_aad = vec![0x5a; MAX_AAD_LEN];
+    let record = client.seal(b"boundary", &boundary_aad).expect("exact AAD limit");
+    assert_eq!(
+        server.open(&record, &boundary_aad).expect("open at exact AAD limit").as_slice(),
+        b"boundary"
+    );
+
+    let oversized_aad = vec![0x5a; MAX_AAD_LEN + 1];
+    assert_eq!(
+        client.seal(b"rejected", &oversized_aad).err(),
+        Some(AegisError::InvalidInputLength)
+    );
+}
+
+#[test]
+fn empty_plaintext_is_valid_but_still_authenticated() {
+    let (mut client, mut server) = channel(&identity());
+    let record = client.seal(b"", AAD).expect("seal empty plaintext");
+    assert_eq!(record.len(), RECORD_OVERHEAD);
+    assert_eq!(server.open(&record, AAD).expect("open empty plaintext").as_slice(), b"");
+
+    let next = client.seal(b"next", AAD).expect("next record");
+    let mut tampered = next.clone();
+    tampered[0] ^= 0x80;
+    assert_eq!(
+        server.open(&tampered, AAD).err(),
+        Some(AegisError::IntegrityViolation)
+    );
+    assert_eq!(
+        server.open(&next, AAD).expect("valid record after rejection").as_slice(),
+        b"next"
+    );
+}
+
+#[test]
+fn record_length_and_aad_are_both_bound_to_authentication() {
+    let (mut client, mut server) = channel(&identity());
+    let record = client.seal(b"immutable payload", AAD).expect("seal");
+
+    assert_eq!(
+        server.open(&record, b"different aad").err(),
+        Some(AegisError::IntegrityViolation)
+    );
+
+    let mut truncated = record.clone();
+    truncated.pop();
+    assert_eq!(
+        server.open(&truncated, AAD).err(),
+        Some(AegisError::IntegrityViolation)
+    );
+    assert_eq!(
+        server.open(&record, AAD).expect("valid after invalid records").as_slice(),
+        b"immutable payload"
+    );
+}

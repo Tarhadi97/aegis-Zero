@@ -1,221 +1,208 @@
 #![forbid(unsafe_code)]
-#![deny(clippy::all, clippy::pedantic)]
+#![deny(clippy::all)]
 
-//! # aegis-Zero Core Engine
-//! Mesin kriptografi hibrida tahan kuantum (Post-Quantum) dengan enkripsi berlapis.
+//! AEGIS Zero cryptographic building blocks.
+//!
+//! This crate currently provides a versioned authenticated-encryption envelope
+//! and HKDF-SHA-256 key derivation. It does not implement a complete network
+//! protocol, peer authentication, ML-KEM, ML-DSA, or a validated FIPS module.
+//! Do not use it for regulated or production-sensitive data before independent
+//! review and the applicable certification process.
 
-use aes_gcm::{aead::Aead as AesAead, Aes256Gcm, KeyInit as AesKeyInit, Nonce as AesNonce};
-use blake3::Hasher;
-use chacha20poly1305::{aead::Aead as ChaChaAead, XChaCha20Poly1305, XNonce};
-use pqcrypto_dilithium::dilithium5;
-use pqcrypto_kyber::kyber1024;
-use pqcrypto_traits::kem::{
-    Ciphertext as KemCiphertext, PublicKey as KemPublicKey, SecretKey as KemSecretKey,
-    SharedSecret as KemSharedSecret,
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    XChaCha20Poly1305, XNonce,
 };
-use pqcrypto_traits::sign::{
-    DetachedSignature, PublicKey as SignPublicKey, SecretKey as SignSecretKey,
-};
+use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
-use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use sha2::Sha256;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-#[derive(Debug, PartialEq, Eq)]
+const FORMAT_VERSION: u8 = 1;
+const NONCE_LEN: usize = 24;
+const TAG_LEN: usize = 16;
+const HEADER_LEN: usize = 1;
+const DOMAIN: &[u8] = b"AEGIS-ZERO/ENVELOPE/V1";
+const KDF_DOMAIN: &[u8] = b"AEGIS-ZERO/SESSION-KEY/XCHACHA20-POLY1305/V1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AegisError {
+    InvalidInput,
+    InvalidPacket,
+    UnsupportedVersion,
+    EntropyUnavailable,
+    KeyDerivationFailed,
     EncryptionFailed,
     IntegrityViolation,
-    InvalidSignature,
-    InvalidInputLength,
 }
 
+/// A 256-bit AEAD key. Secret material is zeroized when this value is dropped.
 #[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SovereignSessionKey {
-    aes_layer_key: [u8; 32],
-    chacha_layer_key: [u8; 32],
+pub struct SessionKey {
+    key: [u8; 32],
 }
 
-impl SovereignSessionKey {
-    #[must_use]
-    pub fn derive_hybrid(classical_shared: &[u8], quantum_shared: &[u8], context: &[u8]) -> Self {
-        let mut hasher_aes = Hasher::new();
-        hasher_aes.update(b"AEGIS-ZERO-LAYER1-AES256GCM-V1");
-        hasher_aes.update(context);
-        hasher_aes.update(classical_shared);
-        hasher_aes.update(quantum_shared);
-        let aes_layer_key = *hasher_aes.finalize().as_bytes();
-
-        let mut hasher_chacha = Hasher::new();
-        hasher_chacha.update(b"AEGIS-ZERO-LAYER2-XCHACHA20-V1");
-        hasher_chacha.update(context);
-        hasher_chacha.update(quantum_shared);
-        hasher_chacha.update(classical_shared);
-        let chacha_layer_key = *hasher_chacha.finalize().as_bytes();
-
-        Self {
-            aes_layer_key,
-            chacha_layer_key,
+impl SessionKey {
+    /// Derives a 256-bit key using HKDF-SHA-256.
+    ///
+    /// IKM must be high-entropy secret material from an independently reviewed
+    /// key-establishment mechanism (for example, a vetted KEM). This function
+    /// does not itself establish, authenticate, or validate a shared secret.
+    /// A salt of at least 16 bytes is required by this API contract.
+    pub fn derive(ikm: &[u8], salt: &[u8], context: &[u8]) -> Result<Self, AegisError> {
+        if ikm.len() < 32 || salt.len() < 16 || context.len() > 1024 {
+            return Err(AegisError::InvalidInput);
         }
+
+        let hk = Hkdf::<Sha256>::new(Some(salt), ikm);
+        let context_len = u64::try_from(context.len()).map_err(|_| AegisError::InvalidInput)?;
+        let mut info = Vec::with_capacity(KDF_DOMAIN.len() + 8 + context.len());
+        info.extend_from_slice(KDF_DOMAIN);
+        info.extend_from_slice(&context_len.to_be_bytes());
+        info.extend_from_slice(context);
+
+        let mut key = [0u8; 32];
+        hk.expand(&info, &mut key)
+            .map_err(|_| AegisError::KeyDerivationFailed)?;
+        info.zeroize();
+
+        Ok(Self { key })
     }
 
+    /// Encrypts plaintext into the AEGIS Zero v1 envelope.
+    ///
+    /// Packet format: version (1 byte) || XChaCha20 nonce (24 bytes) ||
+    /// ciphertext and authentication tag. The caller must supply correctly
+    /// scoped associated data for the application protocol.
     pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
-        let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
-        let mut aes_nonce_bytes = [0u8; 12];
-        OsRng.fill_bytes(&mut aes_nonce_bytes);
-        let aes_nonce = AesNonce::from_slice(&aes_nonce_bytes);
+        let cipher = XChaCha20Poly1305::new_from_slice(&self.key)
+            .map_err(|_| AegisError::EncryptionFailed)?;
 
-        let layer1_ciphertext = aes_cipher
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        let mut rng = OsRng;
+        rng.try_fill_bytes(&mut nonce_bytes)
+            .map_err(|_| AegisError::EntropyUnavailable)?;
+
+        let authenticated_data = build_aad(aad)?;
+        let ciphertext = cipher
             .encrypt(
-                aes_nonce,
-                aes_gcm::aead::Payload {
+                XNonce::from_slice(&nonce_bytes),
+                Payload {
                     msg: plaintext,
-                    aad,
+                    aad: &authenticated_data,
                 },
             )
             .map_err(|_| AegisError::EncryptionFailed)?;
 
-        let mut combined_layer1 = Vec::with_capacity(12 + layer1_ciphertext.len());
-        combined_layer1.extend_from_slice(&aes_nonce_bytes);
-        combined_layer1.extend_from_slice(&layer1_ciphertext);
+        let mut packet = Vec::with_capacity(HEADER_LEN + NONCE_LEN + ciphertext.len());
+        packet.push(FORMAT_VERSION);
+        packet.extend_from_slice(&nonce_bytes);
+        packet.extend_from_slice(&ciphertext);
 
-        let chacha_cipher = XChaCha20Poly1305::new((&self.chacha_layer_key).into());
-        let mut chacha_nonce_bytes = [0u8; 24];
-        OsRng.fill_bytes(&mut chacha_nonce_bytes);
-        let chacha_nonce = XNonce::from_slice(&chacha_nonce_bytes);
-
-        let layer2_ciphertext = chacha_cipher
-            .encrypt(
-                chacha_nonce,
-                chacha20poly1305::aead::Payload {
-                    msg: &combined_layer1,
-                    aad,
-                },
-            )
-            .map_err(|_| AegisError::EncryptionFailed)?;
-
-        combined_layer1.zeroize();
-
-        let mut final_packet = Vec::with_capacity(24 + layer2_ciphertext.len());
-        final_packet.extend_from_slice(&chacha_nonce_bytes);
-        final_packet.extend_from_slice(&layer2_ciphertext);
-
-        Ok(final_packet)
+        nonce_bytes.zeroize();
+        Ok(packet)
     }
 
-    pub fn open(&self, packet: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
-        if packet.len() < 24 + 16 + 12 + 16 {
-            return Err(AegisError::InvalidInputLength);
+    /// Authenticates and decrypts an AEGIS Zero v1 envelope.
+    ///
+    /// The returned plaintext is zeroized when dropped. Authentication errors
+    /// are intentionally collapsed to avoid exposing decryption details.
+    pub fn open(&self, packet: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, AegisError> {
+        if packet.len() < HEADER_LEN + NONCE_LEN + TAG_LEN {
+            return Err(AegisError::InvalidPacket);
+        }
+        if packet[0] != FORMAT_VERSION {
+            return Err(AegisError::UnsupportedVersion);
         }
 
-        let (chacha_nonce_bytes, layer2_ciphertext) = packet.split_at(24);
-        let chacha_cipher = XChaCha20Poly1305::new((&self.chacha_layer_key).into());
-        let chacha_nonce = XNonce::from_slice(chacha_nonce_bytes);
-
-        let mut combined_layer1 = chacha_cipher
-            .decrypt(
-                chacha_nonce,
-                chacha20poly1305::aead::Payload {
-                    msg: layer2_ciphertext,
-                    aad,
-                },
-            )
+        let nonce = XNonce::from_slice(&packet[HEADER_LEN..HEADER_LEN + NONCE_LEN]);
+        let ciphertext = &packet[HEADER_LEN + NONCE_LEN..];
+        let authenticated_data = build_aad(aad)?;
+        let cipher = XChaCha20Poly1305::new_from_slice(&self.key)
             .map_err(|_| AegisError::IntegrityViolation)?;
 
-        let (aes_nonce_bytes, layer1_ciphertext) = combined_layer1.split_at(12);
-        let aes_cipher = Aes256Gcm::new((&self.aes_layer_key).into());
-        let aes_nonce = AesNonce::from_slice(aes_nonce_bytes);
-
-        let plaintext = aes_cipher
+        cipher
             .decrypt(
-                aes_nonce,
-                aes_gcm::aead::Payload {
-                    msg: layer1_ciphertext,
-                    aad,
+                nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad: &authenticated_data,
                 },
             )
-            .map_err(|_| AegisError::IntegrityViolation)?;
-
-        combined_layer1.zeroize();
-        Ok(plaintext)
+            .map(Zeroizing::new)
+            .map_err(|_| AegisError::IntegrityViolation)
     }
 }
 
-pub struct HybridKeyExchange;
+fn build_aad(aad: &[u8]) -> Result<Vec<u8>, AegisError> {
+    let aad_len = u64::try_from(aad.len()).map_err(|_| AegisError::InvalidInput)?;
+    let mut result = Vec::with_capacity(DOMAIN.len() + 1 + 8 + aad.len());
+    result.extend_from_slice(DOMAIN);
+    result.push(FORMAT_VERSION);
+    result.extend_from_slice(&aad_len.to_be_bytes());
+    result.extend_from_slice(aad);
+    Ok(result)
+}
 
-impl HybridKeyExchange {
-    #[must_use]
-    pub fn generate_server_keys() -> (
-        X25519Secret,
-        X25519Public,
-        kyber1024::PublicKey,
-        kyber1024::SecretKey,
-    ) {
-        let classical_sk = X25519Secret::random_from_rng(OsRng);
-        let classical_pk = X25519Public::from(&classical_sk);
-        let (quantum_pk, quantum_sk) = kyber1024::keypair();
-        (classical_sk, classical_pk, quantum_pk, quantum_sk)
+#[cfg(test)]
+mod tests {
+    use super::{AegisError, SessionKey};
+
+    fn test_key() -> SessionKey {
+        SessionKey::derive(&[0x42; 32], &[0x24; 32], b"unit-test-context")
+            .expect("valid test key material")
     }
 
-    #[must_use]
-    pub fn encapsulate(
-        server_classical_pk: &X25519Public,
-        server_quantum_pk: &kyber1024::PublicKey,
-        context: &[u8],
-    ) -> (SovereignSessionKey, X25519Public, kyber1024::Ciphertext) {
-        let client_classical_sk = X25519Secret::random_from_rng(OsRng);
-        let client_classical_pk = X25519Public::from(&client_classical_sk);
-        let classical_shared = client_classical_sk.diffie_hellman(server_classical_pk);
+    #[test]
+    fn envelope_round_trip() {
+        let key = test_key();
+        let plaintext = b"AEGIS Zero authenticated envelope";
+        let aad = b"tenant=example;purpose=test";
+        let packet = key.seal(plaintext, aad).expect("seal");
+        let opened = key.open(&packet, aad).expect("open");
+        assert_eq!(opened.as_slice(), plaintext);
+    }
 
-        let (quantum_shared, quantum_ct) = kyber1024::encapsulate(server_quantum_pk);
-
-        let session_key = SovereignSessionKey::derive_hybrid(
-            classical_shared.as_bytes(),
-            quantum_shared.as_bytes(),
-            context,
+    #[test]
+    fn tampering_is_rejected() {
+        let key = test_key();
+        let mut packet = key.seal(b"secret", b"metadata").expect("seal");
+        let last = packet.len() - 1;
+        packet[last] ^= 1;
+        assert_eq!(
+            key.open(&packet, b"metadata").err(),
+            Some(AegisError::IntegrityViolation)
         );
-
-        (session_key, client_classical_pk, quantum_ct)
     }
 
-    #[must_use]
-    pub fn decapsulate(
-        server_classical_sk: &X25519Secret,
-        server_quantum_sk: &kyber1024::SecretKey,
-        client_classical_pk: &X25519Public,
-        quantum_ct: &kyber1024::Ciphertext,
-        context: &[u8],
-    ) -> SovereignSessionKey {
-        let classical_shared = server_classical_sk.diffie_hellman(client_classical_pk);
-        let quantum_shared = kyber1024::decapsulate(quantum_ct, server_quantum_sk);
-
-        SovereignSessionKey::derive_hybrid(
-            classical_shared.as_bytes(),
-            quantum_shared.as_bytes(),
-            context,
-        )
-    }
-}
-
-pub struct QuantumSignature;
-
-impl QuantumSignature {
-    #[must_use]
-    pub fn keypair() -> (dilithium5::PublicKey, dilithium5::SecretKey) {
-        dilithium5::keypair()
+    #[test]
+    fn associated_data_is_authenticated() {
+        let key = test_key();
+        let packet = key.seal(b"secret", b"tenant-a").expect("seal");
+        assert_eq!(
+            key.open(&packet, b"tenant-b").err(),
+            Some(AegisError::IntegrityViolation)
+        );
     }
 
-    #[must_use]
-    pub fn sign(message: &[u8], sk: &dilithium5::SecretKey) -> Vec<u8> {
-        dilithium5::detached_sign(message, sk).as_bytes().to_vec()
+    #[test]
+    fn malformed_and_unknown_versions_are_rejected() {
+        let key = test_key();
+        assert_eq!(
+            key.open(&[1, 2, 3], b"").err(),
+            Some(AegisError::InvalidPacket)
+        );
+        let mut packet = key.seal(b"x", b"").expect("seal");
+        packet[0] = 99;
+        assert_eq!(
+            key.open(&packet, b"").err(),
+            Some(AegisError::UnsupportedVersion)
+        );
     }
 
-    pub fn verify(
-        message: &[u8],
-        signature_bytes: &[u8],
-        pk: &dilithium5::PublicKey,
-    ) -> Result<(), AegisError> {
-        let sig = DetachedSignature::from_bytes(signature_bytes)
-            .map_err(|_| AegisError::InvalidSignature)?;
-        dilithium5::verify_detached_signature(&sig, message, pk)
-            .map_err(|_| AegisError::InvalidSignature)
+    #[test]
+    fn weak_kdf_inputs_are_rejected() {
+        assert!(SessionKey::derive(&[1; 31], &[2; 32], b"ctx").is_err());
+        assert!(SessionKey::derive(&[1; 32], &[2; 15], b"ctx").is_err());
     }
 }

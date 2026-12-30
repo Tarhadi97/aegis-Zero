@@ -219,6 +219,25 @@ fn malformed_input_is_rejected() {
     );
 }
 
+
+#[test]
+fn oversized_handshake_context_is_rejected_before_crypto() {
+    let identity = identity();
+    let (pending, client_hello) = ClientHandshake::start().expect("start");
+    let oversized = vec![b'x'; 1025];
+
+    assert_eq!(
+        server_handshake(&identity, &client_hello, &oversized).err(),
+        Some(AegisError::InvalidInputLength)
+    );
+
+    let (_, valid_reply) = server_handshake(&identity, &client_hello, CONTEXT).expect("server");
+    assert_eq!(
+        pending.finish(&identity.public_key(), &valid_reply, &oversized).err(),
+        Some(AegisError::InvalidInputLength)
+    );
+}
+
 #[test]
 fn oversized_messages_are_refused() {
     let (mut client, mut server) = channel(&identity());

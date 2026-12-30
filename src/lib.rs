@@ -702,6 +702,7 @@ mod tests {
             client.seal(b"one more byte", b"").err(),
             Some(AegisError::SessionExhausted)
         );
+        client.send.bytes_used = 0;
 
         let record = client.seal(b"payload", b"").expect("seal");
         server.receive.bytes_used = MAX_BYTES_PER_DIRECTION;

@@ -73,7 +73,8 @@ const ED25519_SIGNATURE_LEN: usize = 64;
 const MLDSA_PUBLIC_LEN: usize = 2592;
 const MLDSA_SIGNATURE_LEN: usize = 4627;
 const CONFIRMATION_LEN: usize = 64;
-const MAX_CONTEXT_LEN: usize = 1024;
+/// Maximum application context accepted during a handshake (1 KiB).
+pub const MAX_CONTEXT_LEN: usize = 1024;
 const SERVER_SHARE_LEN: usize = 1 + X25519_LEN + MLKEM_CIPHERTEXT_LEN;
 
 /// Length of [`IdentityPublicKey::to_bytes`].
@@ -333,8 +334,12 @@ impl Session {
     /// Encrypts and authenticates one record. `aad` is authenticated but not encrypted.
     ///
     /// # Errors
-    /// [`AegisError::MessageTooLarge`], [`AegisError::SessionExhausted`] or
-    /// [`AegisError::OperationFailed`].
+    /// [`AegisError::MessageTooLarge`], [`AegisError::InvalidInputLength`],
+    /// [`AegisError::SessionExhausted`] or [`AegisError::OperationFailed`].
+    ///
+    /// The send counter and byte budget are consumed before encryption. If this
+    /// method returns an error after validation, discard this session and start
+    /// a new handshake; do not retry with the same session.
     pub fn seal(&mut self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         if plaintext.len() > MAX_PLAINTEXT_LEN {
             return Err(AegisError::MessageTooLarge);

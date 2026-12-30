@@ -119,7 +119,7 @@ fn an_old_server_hello_cannot_be_replayed() {
 fn modified_server_hello_is_rejected() {
     let identity = identity();
     let public = identity.public_key();
-    let confirmation_at = SERVER_HELLO_LEN - 32;
+    let confirmation_at = SERVER_HELLO_LEN - 64;
     let signature_at = confirmation_at - SIGNATURE_LEN;
 
     // Runs a fresh handshake and damages the server's answer on the way.

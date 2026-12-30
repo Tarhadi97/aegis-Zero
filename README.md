@@ -92,3 +92,6 @@ Baca:
 Pengujian CI, test vector, dan audit pihak ketiga merupakan bukti yang berbeda.
 Sertifikat hanya boleh diklaim setelah otoritas skema terkait menerbitkan hasil
 yang dapat diverifikasi untuk versi dan konfigurasi produk yang tepat.
+
+
+Spesifikasi wire protocol dan format pesan: [Protocol v4](docs/PROTOCOL_V4.md).

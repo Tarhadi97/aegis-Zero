@@ -87,7 +87,11 @@ pub const SERVER_HELLO_LEN: usize = SERVER_SHARE_LEN + SIGNATURE_LEN + CONFIRMAT
 /// Largest plaintext accepted by [`Session::seal`].
 pub const MAX_PLAINTEXT_LEN: usize = 16 * 1024 * 1024;
 /// Records that may be sent in each direction before a new handshake is needed.
-pub const MAX_RECORDS: u64 = 1 << 24;
+pub const MAX_RECORDS: u64 = 1 << 20;
+/// Maximum authenticated plaintext plus AAD processed per direction and session (1 GiB).
+pub const MAX_BYTES_PER_DIRECTION: u64 = 1 << 30;
+/// Maximum associated data accepted for one record (64 KiB).
+pub const MAX_AAD_LEN: usize = 64 * 1024;
 /// Bytes that [`Session::seal`] adds to a plaintext (one authentication tag).
 pub const RECORD_OVERHEAD: usize = 16;
 
@@ -118,7 +122,7 @@ pub enum AegisError {
     OperationFailed,
     /// The plaintext is longer than [`MAX_PLAINTEXT_LEN`].
     MessageTooLarge,
-    /// [`MAX_RECORDS`] were used; start a new handshake.
+    /// The per-direction record or byte budget has been exhausted.
     SessionExhausted,
 }
 
@@ -133,7 +137,7 @@ impl core::fmt::Display for AegisError {
             Self::IntegrityViolation => "integrity check failed",
             Self::OperationFailed => "cryptographic operation failed",
             Self::MessageTooLarge => "message too large",
-            Self::SessionExhausted => "session used up",
+            Self::SessionExhausted => "session usage limit reached",
         })
     }
 }
@@ -293,6 +297,7 @@ impl IdentityPublicKey {
 struct Direction {
     aead_key: [u8; 32],
     next: u64,
+    bytes_used: u64,
 }
 
 /// A 96-bit GCM nonce: four zero bytes followed by a big-endian record counter.
@@ -334,12 +339,26 @@ impl Session {
         if plaintext.len() > MAX_PLAINTEXT_LEN {
             return Err(AegisError::MessageTooLarge);
         }
+        if aad.len() > MAX_AAD_LEN {
+            return Err(AegisError::InvalidInputLength);
+        }
         let counter = self.send.next;
         if counter >= MAX_RECORDS {
             return Err(AegisError::SessionExhausted);
         }
-        // Use up the number first: no failure below may ever lead to a reused nonce.
+        let record_bytes = u64::try_from(plaintext.len())
+            .map_err(|_| AegisError::InvalidInputLength)?
+            .checked_add(u64::try_from(aad.len()).map_err(|_| AegisError::InvalidInputLength)?)
+            .ok_or(AegisError::SessionExhausted)?;
+        let new_bytes = self.send.bytes_used
+            .checked_add(record_bytes)
+            .filter(|total| *total <= MAX_BYTES_PER_DIRECTION)
+            .ok_or(AegisError::SessionExhausted)?;
+
+        // Consume the nonce and usage budget before encryption: after any
+        // cryptographic failure the caller must discard this session.
         self.send.next = counter + 1;
+        self.send.bytes_used = new_bytes;
 
         let nonce = record_nonce(counter);
         Aes256Gcm::new((&self.send.aead_key).into())
@@ -356,13 +375,24 @@ impl Session {
     /// [`AegisError::InvalidInputLength`], [`AegisError::SessionExhausted`] or
     /// [`AegisError::IntegrityViolation`].
     pub fn open(&mut self, record: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, AegisError> {
-        if !(RECORD_OVERHEAD..=MAX_PLAINTEXT_LEN + RECORD_OVERHEAD).contains(&record.len()) {
+        if !(RECORD_OVERHEAD..=MAX_PLAINTEXT_LEN + RECORD_OVERHEAD).contains(&record.len())
+            || aad.len() > MAX_AAD_LEN
+        {
             return Err(AegisError::InvalidInputLength);
         }
         let counter = self.receive.next;
         if counter >= MAX_RECORDS {
             return Err(AegisError::SessionExhausted);
         }
+        let plaintext_len = record.len() - RECORD_OVERHEAD;
+        let record_bytes = u64::try_from(plaintext_len)
+            .map_err(|_| AegisError::InvalidInputLength)?
+            .checked_add(u64::try_from(aad.len()).map_err(|_| AegisError::InvalidInputLength)?)
+            .ok_or(AegisError::SessionExhausted)?;
+        let new_bytes = self.receive.bytes_used
+            .checked_add(record_bytes)
+            .filter(|total| *total <= MAX_BYTES_PER_DIRECTION)
+            .ok_or(AegisError::SessionExhausted)?;
 
         let nonce = record_nonce(counter);
         let plaintext = Aes256Gcm::new((&self.receive.aead_key).into())
@@ -370,6 +400,7 @@ impl Session {
             .map_err(|_| AegisError::IntegrityViolation)?;
 
         self.receive.next = counter + 1;
+        self.receive.bytes_used = new_bytes;
         Ok(Zeroizing::new(plaintext))
     }
 }
@@ -408,6 +439,7 @@ fn key_schedule(
         let mut direction = Direction {
             aead_key: [0; 32],
             next: 0,
+            bytes_used: 0,
         };
         expand(label, &mut direction.aead_key)?;
         Ok::<_, AegisError>(direction)

@@ -32,11 +32,11 @@ fn messages_flow_in_both_directions() {
     for message in [&b""[..], b"satu", b"RAHASIA: kode otorisasi"] {
         let record = client.seal(message, AAD).expect("seal");
         assert_eq!(record.len(), message.len() + RECORD_OVERHEAD);
-        assert_eq!(server.open(&record, AAD).expect("open"), message);
+        assert_eq!(server.open(&record, AAD).expect("open").as_slice(), message);
 
         let reply = server.seal(message, AAD).expect("seal");
         assert_ne!(reply, record, "each direction must use its own keys");
-        assert_eq!(client.open(&reply, AAD).expect("open"), message);
+        assert_eq!(client.open(&reply, AAD).expect("open").as_slice(), message);
     }
 }
 
@@ -49,17 +49,17 @@ fn every_modified_byte_is_rejected() {
         let mut bad = record.clone();
         bad[i] ^= 0x01;
         assert_eq!(
-            server.open(&bad, AAD),
-            Err(AegisError::IntegrityViolation),
+            server.open(&bad, AAD).err(),
+            Some(AegisError::IntegrityViolation),
             "byte {i}"
         );
     }
     assert_eq!(
-        server.open(&record, b"header-lain"),
-        Err(AegisError::IntegrityViolation)
+        server.open(&record, b"header-lain").err(),
+        Some(AegisError::IntegrityViolation)
     );
     // Rejected records must not knock the channel out of step.
-    assert_eq!(server.open(&record, AAD).expect("open"), b"data");
+    assert_eq!(server.open(&record, AAD).expect("open").as_slice(), b"data");
 }
 
 #[test]
@@ -70,19 +70,19 @@ fn replay_reorder_and_reflection_are_rejected() {
 
     // Reflection: a client's own record sent back to it.
     assert_eq!(
-        client.open(&first, AAD),
-        Err(AegisError::IntegrityViolation)
+        client.open(&first, AAD).err(),
+        Some(AegisError::IntegrityViolation)
     );
     // Reordering.
     assert_eq!(
-        server.open(&second, AAD),
-        Err(AegisError::IntegrityViolation)
+        server.open(&second, AAD).err(),
+        Some(AegisError::IntegrityViolation)
     );
     server.open(&first, AAD).expect("first");
     // Replay.
     assert_eq!(
-        server.open(&first, AAD),
-        Err(AegisError::IntegrityViolation)
+        server.open(&first, AAD).err(),
+        Some(AegisError::IntegrityViolation)
     );
     server.open(&second, AAD).expect("second");
 }
@@ -209,13 +209,13 @@ fn malformed_input_is_rejected() {
     let (_, mut server) = channel(&identity);
     for length in [0, 1, RECORD_OVERHEAD - 1] {
         assert_eq!(
-            server.open(&vec![0; length], AAD),
-            Err(AegisError::InvalidInputLength)
+            server.open(&vec![0; length], AAD).err(),
+            Some(AegisError::InvalidInputLength)
         );
     }
     assert_eq!(
-        server.open(&[0; RECORD_OVERHEAD], AAD),
-        Err(AegisError::IntegrityViolation)
+        server.open(&[0; RECORD_OVERHEAD], AAD).err(),
+        Some(AegisError::IntegrityViolation)
     );
 }
 
@@ -228,8 +228,8 @@ fn oversized_messages_are_refused() {
         Err(AegisError::MessageTooLarge)
     );
     assert_eq!(
-        server.open(&vec![0; MAX_PLAINTEXT_LEN + RECORD_OVERHEAD + 1], AAD),
-        Err(AegisError::InvalidInputLength)
+        server.open(&vec![0; MAX_PLAINTEXT_LEN + RECORD_OVERHEAD + 1], AAD).err(),
+        Some(AegisError::InvalidInputLength)
     );
 }
 

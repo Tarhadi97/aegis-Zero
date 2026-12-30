@@ -6,8 +6,8 @@
 //! * Server authentication: Ed25519 + ML-DSA-87; both signatures must verify, and
 //!   they cover the client's fresh keys, so an old answer cannot be replayed.
 //! * Key derivation: HKDF-SHA-512 over the whole handshake, with key confirmation.
-//! * Records: AES-256-GCM inside XChaCha20-Poly1305, separate keys per direction
-//!   and counter nonces, so replayed or reordered records are rejected.
+//! * Records: AES-256-GCM with independent directional keys and monotonically
+//!   increasing 96-bit nonces, so replayed or reordered records are rejected.
 //!
 //! The client is **not** authenticated, and this code has **not** been
 //! independently audited.
@@ -44,11 +44,11 @@
     )
 )]
 
-use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
-use chacha20poly1305::{
+use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
-    XChaCha20Poly1305, XNonce,
+    Aes256Gcm, Nonce,
 };
+use hmac::{Hmac, Mac};
 use ed25519_dalek::Signer as _;
 use getrandom::SysRng;
 use hkdf::Hkdf;
@@ -63,7 +63,7 @@ use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 const X25519_LEN: usize = 32;
 const MLKEM_PUBLIC_LEN: usize = 1568;
@@ -72,7 +72,8 @@ const ED25519_PUBLIC_LEN: usize = 32;
 const ED25519_SIGNATURE_LEN: usize = 64;
 const MLDSA_PUBLIC_LEN: usize = 2592;
 const MLDSA_SIGNATURE_LEN: usize = 4627;
-const CONFIRMATION_LEN: usize = 32;
+const CONFIRMATION_LEN: usize = 64;
+const MAX_CONTEXT_LEN: usize = 1024;
 const SERVER_SHARE_LEN: usize = 1 + X25519_LEN + MLKEM_CIPHERTEXT_LEN;
 
 /// Length of [`IdentityPublicKey::to_bytes`].
@@ -87,14 +88,15 @@ pub const SERVER_HELLO_LEN: usize = SERVER_SHARE_LEN + SIGNATURE_LEN + CONFIRMAT
 pub const MAX_PLAINTEXT_LEN: usize = 16 * 1024 * 1024;
 /// Records that may be sent in each direction before a new handshake is needed.
 pub const MAX_RECORDS: u64 = 1 << 24;
-/// Bytes that [`Session::seal`] adds to a plaintext (two authentication tags).
+/// Bytes that [`Session::seal`] adds to a plaintext (one authentication tag).
 pub const RECORD_OVERHEAD: usize = 32;
 
 // Domain labels keep a value made for one purpose from being accepted for another.
 // They must not contain a zero byte (see `prefixed`).
-const DOMAIN_MESSAGE: &[u8] = b"AEGIS-ZERO v3 signed message";
-const DOMAIN_SERVER_HELLO: &[u8] = b"AEGIS-ZERO v3 server hello";
-const DOMAIN_KEY_SCHEDULE: &[u8] = b"AEGIS-ZERO v3 key schedule";
+const DOMAIN_MESSAGE: &[u8] = b"AEGIS-ZERO v4 signed message";
+const DOMAIN_SERVER_HELLO: &[u8] = b"AEGIS-ZERO v4 server hello";
+const DOMAIN_KEY_SCHEDULE: &[u8] = b"AEGIS-ZERO v4 key schedule";
+const DOMAIN_CONFIRMATION: &[u8] = b"AEGIS-ZERO v4 server key confirmation";
 
 /// Everything that can go wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,23 +291,16 @@ impl IdentityPublicKey {
 /// Keys and record counter for one direction. Erased when dropped.
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Direction {
-    aes_key: [u8; 32],
-    chacha_key: [u8; 32],
+    aead_key: [u8; 32],
     next: u64,
 }
 
-/// Each (key, counter) pair is used once, so the counter is a safe nonce.
-fn nonces(counter: u64) -> (AesNonce<aes_gcm::aead::consts::U12>, XNonce) {
-    let mut aes = [0u8; 12];
-    let mut chacha = [0u8; 24];
-    aes.split_at_mut(4)
-        .1
-        .copy_from_slice(&counter.to_be_bytes());
-    chacha
-        .split_at_mut(16)
-        .1
-        .copy_from_slice(&counter.to_be_bytes());
-    (aes.into(), chacha.into())
+/// A 96-bit GCM nonce: four zero bytes followed by a big-endian record counter.
+/// Each direction has an independent key, and the counter never repeats.
+fn record_nonce(counter: u64) -> Nonce<aes_gcm::aead::consts::U12> {
+    let mut bytes = [0u8; 12];
+    bytes.split_at_mut(4).1.copy_from_slice(&counter.to_be_bytes());
+    bytes.into()
 }
 
 /// One end of an established channel.
@@ -345,18 +340,9 @@ impl Session {
         // Use up the number first: no failure below may ever lead to a reused nonce.
         self.send.next = counter + 1;
 
-        let (aes_nonce, chacha_nonce) = nonces(counter);
-        let inner = Aes256Gcm::new((&self.send.aes_key).into())
-            .encrypt(
-                &aes_nonce,
-                Payload {
-                    msg: plaintext,
-                    aad,
-                },
-            )
-            .map_err(|_| AegisError::OperationFailed)?;
-        XChaCha20Poly1305::new((&self.send.chacha_key).into())
-            .encrypt(&chacha_nonce, Payload { msg: &inner, aad })
+        let nonce = record_nonce(counter);
+        Aes256Gcm::new((&self.send.aead_key).into())
+            .encrypt(&nonce, Payload { msg: plaintext, aad })
             .map_err(|_| AegisError::OperationFailed)
     }
 
@@ -377,12 +363,9 @@ impl Session {
             return Err(AegisError::SessionExhausted);
         }
 
-        let (aes_nonce, chacha_nonce) = nonces(counter);
-        let inner = XChaCha20Poly1305::new((&self.receive.chacha_key).into())
-            .decrypt(&chacha_nonce, Payload { msg: record, aad })
-            .map_err(|_| AegisError::IntegrityViolation)?;
-        let plaintext = Aes256Gcm::new((&self.receive.aes_key).into())
-            .decrypt(&aes_nonce, Payload { msg: &inner, aad })
+        let nonce = record_nonce(counter);
+        let plaintext = Aes256Gcm::new((&self.receive.aead_key).into())
+            .decrypt(&nonce, Payload { msg: record, aad })
             .map_err(|_| AegisError::IntegrityViolation)?;
 
         self.receive.next = counter + 1;
@@ -420,25 +403,32 @@ fn key_schedule(
         hkdf.expand_multi_info(&[label, transcript], output)
             .map_err(|_| AegisError::OperationFailed)
     };
-    let direction = |aes_label: &[u8], chacha_label: &[u8]| {
+    let direction = |label: &[u8]| {
         let mut direction = Direction {
-            aes_key: [0; 32],
-            chacha_key: [0; 32],
+            aead_key: [0; 32],
             next: 0,
         };
-        expand(aes_label, &mut direction.aes_key)?;
-        expand(chacha_label, &mut direction.chacha_key)?;
+        expand(label, &mut direction.aead_key)?;
         Ok::<_, AegisError>(direction)
     };
 
+    // Never transmit a confirmation key. Send only an HMAC over the transcript.
+    let mut confirmation_key = Zeroizing::new([0; 32]);
+    expand(b"server confirmation key", &mut confirmation_key)?;
+    let mut mac = Hmac::<Sha512>::new_from_slice(confirmation_key.as_slice())
+        .map_err(|_| AegisError::OperationFailed)?;
+    mac.update(DOMAIN_CONFIRMATION);
+    mac.update(transcript);
+    let confirmation_tag = mac.finalize().into_bytes();
     let mut confirmation = [0; CONFIRMATION_LEN];
-    expand(b"server confirmation", &mut confirmation)?;
+    confirmation.copy_from_slice(&confirmation_tag);
+
     let mut channel_binding = [0; 32];
     expand(b"channel binding", &mut channel_binding)?;
 
     Ok(Schedule {
-        client_to_server: direction(b"client>server AES-256-GCM", b"client>server XChaCha20")?,
-        server_to_client: direction(b"server>client AES-256-GCM", b"server>client XChaCha20")?,
+        client_to_server: direction(b"client>server AES-256-GCM")?,
+        server_to_client: direction(b"server>client AES-256-GCM")?,
         confirmation,
         channel_binding,
     })
@@ -504,6 +494,9 @@ impl ClientHandshake {
         server_hello: &[u8],
         context: &[u8],
     ) -> Result<Session, AegisError> {
+        if context.len() > MAX_CONTEXT_LEN {
+            return Err(AegisError::InvalidInputLength);
+        }
         let body = message_body(server_hello, SERVER_HELLO_LEN)?;
         let (share, rest) = server_hello.split_at(SERVER_SHARE_LEN);
         let (signature, confirmation) = rest.split_at(SIGNATURE_LEN);
@@ -559,6 +552,9 @@ pub fn server_handshake(
     client_hello: &[u8],
     context: &[u8],
 ) -> Result<(Session, Vec<u8>), AegisError> {
+    if context.len() > MAX_CONTEXT_LEN {
+        return Err(AegisError::InvalidInputLength);
+    }
     let (classical_public, rest) = message_body(client_hello, CLIENT_HELLO_LEN)?
         .split_first_chunk::<X25519_LEN>()
         .ok_or(AegisError::InvalidInputLength)?;

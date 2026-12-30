@@ -1,0 +1,165 @@
+# Independent QA and Security Audit — AEGIS Zero v4
+
+Status: engineering audit in progress. This is not an independent third-party certification or cryptographic protocol review.
+
+Audited revision: `security/independent-review-v1` (PR #15). Findings below are based on source inspection and repository test coverage. CI results must be checked against the exact final commit before release.
+
+## Severity model
+
+- **Critical**: practical compromise of confidentiality, integrity, authentication, or systemic safety with severe impact.
+- **High**: release blocker or remotely exploitable availability/security weakness with significant impact.
+- **Medium**: important correctness, resilience, or operational weakness with bounded prerequisites/impact.
+- **Low**: maintainability, observability, or defense-in-depth issue.
+
+## Findings
+
+### AZ-QA-001 — ML-KEM encapsulation can panic on system RNG failure
+
+Severity: **High — release blocker**  
+Status: **Open**
+
+Evidence: `server_handshake()` calls `EncapsulationKey::encapsulate()`. The current ML-KEM API's convenience method uses the system RNG through an infallible RNG interface. The function documentation explicitly acknowledges a possible panic. The release profile sets `panic = "abort"`, so this can terminate the process instead of returning `AegisError::RandomnessUnavailable`.
+
+Impact: a host entropy failure can terminate the server process during handshake. This is especially serious in long-lived services.
+
+Required remediation:
+1. Replace the infallible convenience call with a reviewed RNG integration that has a fallible OS-entropy acquisition boundary and a cryptographically secure, correctly seeded generator for the complete encapsulation operation; or adopt a vetted ML-KEM API that propagates RNG errors.
+2. Do not use a fixed seed, deterministic test API, panic catching, or a preflight-only entropy check as a production workaround.
+3. Add an injectable RNG failure test proving the handshake returns an error and does not panic.
+4. Until fixed and tested, do not deploy this handshake server in production.
+
+### AZ-QA-002 — Unauthenticated handshake permits expensive resource consumption
+
+Severity: **High**  
+Status: **Open / integration-layer mitigation required**
+
+Evidence: the server accepts a syntactically valid ClientHello and performs ML-KEM encapsulation plus Ed25519 and ML-DSA signing before the client is authenticated. The protocol does not implement admission control or rate limiting.
+
+Impact: an attacker able to reach the service can force expensive cryptographic work and exhaust CPU or worker capacity.
+
+Required remediation:
+- Put bounded connection admission, per-source and global rate limits, handshake concurrency limits, timeouts, and overload shedding in the network/service adapter.
+- Do not mistake a client-supplied token or an unauthenticated cookie for authentication unless it is statelessly verified and prevents amplification.
+- Add load/abuse tests at the service integration layer. The core library alone cannot enforce network policy.
+
+### AZ-QA-003 — No authenticated end-of-stream / truncation detection
+
+Severity: **High**  
+Status: **Open**
+
+Evidence: the record layer authenticates individual records but has no authenticated close/final record or total-record commitment. The source documentation acknowledges that truncation of final records is not detected.
+
+Impact: applications may treat a truncated transaction, file, or command stream as complete if they do not independently enforce an authenticated completion protocol.
+
+Required remediation:
+- Define an authenticated close message that includes a final sequence number and direction-specific transcript/stream state.
+- Require the receiver to reject EOF before authenticated close.
+- Add tests for missing close, duplicate close, close at the wrong sequence, and data after close.
+
+### AZ-QA-004 — Client identity and authorization are outside the protocol
+
+Severity: **High**  
+Status: **Open / documented non-goal**
+
+Evidence: the handshake authenticates the server only. The client is not authenticated; the application must bind authentication to `Session::channel_binding()`.
+
+Impact: deployments that assume the encrypted channel itself authenticates both parties may accept an unknown client or bind credentials to the wrong channel.
+
+Required remediation:
+- Specify client authentication, credential lifecycle, authorization, and channel-binding requirements in the application protocol.
+- Reject designs that treat possession of an encrypted channel as proof of client identity.
+- Test cross-session credential replay and channel-binding mismatch.
+
+### AZ-QA-005 — No certificate/trust lifecycle, revocation, or key rotation
+
+Severity: **High**  
+Status: **Open / deployment architecture required**
+
+Evidence: identity public keys are supplied to `ClientHandshake::finish`; the library has no trust store, certificate chain, revocation, or rotation protocol.
+
+Impact: stale, compromised, or incorrectly provisioned server identity keys can remain trusted indefinitely. The cryptographic handshake cannot repair a broken trust bootstrap.
+
+Required remediation:
+- Define authenticated provisioning, key identifiers, rollover overlap, emergency revocation, recovery, and rollback prevention.
+- Protect private identity keys with an appropriate platform boundary (for example HSM/TPM where applicable).
+- Test expired, revoked, unknown, replaced, and downgraded identities.
+
+### AZ-QA-006 — Custom protocol and unaudited cryptographic dependencies
+
+Severity: **High**  
+Status: **Open / external review required**
+
+Evidence: the v4 protocol is custom and the ML-KEM and ML-DSA crate documentation warns that the implementations have not been independently audited.
+
+Impact: passing local tests does not establish protocol security, implementation conformance, constant-time behavior, or resistance to novel attacks.
+
+Required remediation:
+- Commission independent cryptographic protocol and implementation reviews.
+- Verify FIPS 203 / FIPS 204 algorithm conformance with applicable test vectors and a recognized validation route.
+- Evaluate whether a standardized, maintained secure-channel protocol with hybrid post-quantum support is preferable to maintaining a custom protocol.
+- Keep certification claims disabled until the relevant authority issues a verifiable certificate for the exact module and configuration.
+
+### AZ-QA-007 — Ordered transport is a hard protocol precondition
+
+Severity: **Medium**  
+Status: **Documented constraint; adapter enforcement required**
+
+Evidence: record sequence numbers are implicit and are not carried in the record. The receiver uses the next expected counter. The protocol therefore requires reliable, ordered delivery.
+
+Impact: datagram transport, record loss, duplication, or reordering breaks the session. An adapter that retries or reorders records can cause availability failures.
+
+Required remediation:
+- Enforce ordered reliable transport at the adapter boundary.
+- Add an explicit transport capability contract and reject unsupported transports at configuration time.
+- Test dropped, duplicated, reordered, and partially delivered records.
+
+### AZ-QA-008 — No explicit per-session concurrency abstraction
+
+Severity: **Medium**  
+Status: **Open / API contract**
+
+Evidence: `Session::seal` and `Session::open` mutate sequence counters through exclusive mutable access. This is memory-safe in Rust, but callers sharing a session across worker tasks must serialize access and preserve wire order.
+
+Impact: application-level scheduling can reorder records or create head-of-line blocking. Unsafe wrappers or incorrectly designed FFI adapters could violate assumptions.
+
+Required remediation:
+- Document one-writer-per-direction ordering and serialize at the transport adapter.
+- Prefer an actor/connection-owner abstraction over shared mutable session access.
+- Add concurrent integration tests at the adapter layer, not just unit tests of the core type.
+
+### AZ-QA-009 — Record/AAD boundary and recovery coverage was incomplete
+
+Severity: **Medium**  
+Status: **Additional regression tests added**
+
+New integration tests cover:
+- AAD exactly at the configured maximum and one byte above it.
+- Empty plaintext with a valid authentication tag.
+- Rejection of a modified record without consuming the receive sequence.
+- AAD mismatch and truncated authentication tag without desynchronizing the next valid record.
+
+These tests supplement, but do not replace, fuzzing and formal protocol analysis.
+
+## Test strategy and release gates
+
+| Area | Required automated evidence |
+|---|---|
+| Handshake parsing | Exact sizes, short/long messages, wrong versions, malformed X25519 and ML-KEM keys |
+| Authentication | Wrong identity, each signature corrupted independently, context mismatch, stale hello replay |
+| KDF/transcript | Domain separation, transcript-part ambiguity, client hello binding, both direction keys differ |
+| Record layer | Empty and maximum payload, exact AAD boundary, tamper, truncation, replay, reorder, reflection |
+| Usage limits | Exact record ceiling, one beyond, exact byte ceiling, one beyond, overflow-safe accounting |
+| Error recovery | Failed decrypt does not advance receive state; encryption failure consumes nonce and forces session discard |
+| RNG | Injected OS RNG failure returns a typed error; no panic/abort |
+| Resilience | Handshake flood, bounded queues, timeouts, cancellation, slow peer, overload shedding |
+| Concurrency | Ordered writes, simultaneous read/write, cancellation and close races at adapter boundary |
+| Supply chain | Locked dependency audit, SBOM, reproducible build, provenance, vulnerability monitoring |
+| Assurance | Fuzzing, property testing, independent protocol review, side-channel review, interoperability tests |
+
+## Release decision
+
+**NOT APPROVED FOR PRODUCTION.**
+
+The unresolved RNG panic, unauthenticated handshake resource exposure, missing authenticated close, client identity lifecycle, custom-protocol review, and unaudited cryptographic dependencies prevent a production security approval.
+
+Passing CI is necessary but not sufficient. No CAVP, CMVP/FIPS 140-3, Common Criteria, or other certification is claimed.

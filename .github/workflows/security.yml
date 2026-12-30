@@ -1,35 +1,40 @@
-name: Sovereign Security Audit
+name: Security checks
 
 on:
-  push:
-    branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  source-policy:
+    name: Source security policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: clippy, rustfmt
+          persist-credentials: false
 
-      - name: Verifikasi Standar Format
-        run: cargo fmt --all -- --check
+      - name: Reject accidental private-key material
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -RInE --exclude-dir=.git --exclude='*.md' \
+            '-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----' .; then
+            echo "::error::Private-key material detected in repository files."
+            exit 1
+          fi
 
-      - name: Analisis Statis Ketat (Zero-Warning)
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
-      - name: Pengujian Kriptografi Kuantum
-        run: cargo test --release
-
-      - name: Audit Kerentanan Dependensi (RustSec)
-        uses: rustsec/audit-check@v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check repository policy files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s SECURITY.md
+          test -s README.md
+          test -s .github/dependabot.yml

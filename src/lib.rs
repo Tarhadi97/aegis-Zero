@@ -27,7 +27,7 @@
 //! let mut client = pending.finish(&server_public, &server_hello, b"app-v1")?;
 //!
 //! let record = client.seal(b"hello", b"header")?;
-//! assert_eq!(server.open(&record, b"header")?, b"hello");
+//! assert_eq!(server.open(&record, b"header")?.as_slice(), b"hello");
 //! # Ok(())
 //! # }
 //! ```
@@ -89,7 +89,7 @@ pub const MAX_PLAINTEXT_LEN: usize = 16 * 1024 * 1024;
 /// Records that may be sent in each direction before a new handshake is needed.
 pub const MAX_RECORDS: u64 = 1 << 24;
 /// Bytes that [`Session::seal`] adds to a plaintext (one authentication tag).
-pub const RECORD_OVERHEAD: usize = 32;
+pub const RECORD_OVERHEAD: usize = 16;
 
 // Domain labels keep a value made for one purpose from being accepted for another.
 // They must not contain a zero byte (see `prefixed`).
@@ -308,6 +308,7 @@ fn record_nonce(counter: u64) -> Nonce<aes_gcm::aead::consts::U12> {
 /// Records must arrive complete and in order, as they do over TCP. A dropped
 /// record breaks the channel. Cutting off the *last* records is not detected, so
 /// the application should send its own end-of-stream message.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct Session {
     send: Direction,
     receive: Direction,
@@ -638,7 +639,7 @@ mod tests {
         server.receive.next = MAX_RECORDS - 1;
 
         let record = client.seal(b"last", b"").expect("last record");
-        assert_eq!(server.open(&record, b"").expect("open"), b"last");
+        assert_eq!(server.open(&record, b"").expect("open").as_slice(), b"last");
         assert_eq!(
             client.seal(b"over", b"").err(),
             Some(AegisError::SessionExhausted)

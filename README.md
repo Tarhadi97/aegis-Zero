@@ -11,6 +11,9 @@ mengenkripsi dua kali dengan cipher berbeda. Setiap arah memakai kunci terpisah;
 nonce GCM dibentuk dari prefiks tetap dan penghitung 64-bit yang tidak berulang.
 Tag autentikasi berukuran 16 byte. Konfirmasi kunci server berupa HMAC-SHA-512
 atas transcript, bukan pengiriman material kunci konfirmasi secara langsung.
+Batas penggunaan tiap arah adalah 1 GiB plaintext plus AAD atau 2^20 record,
+lebih dahulu tercapai yang mana pun; AAD per record dibatasi 64 KiB. Setelah
+batas tercapai, aplikasi harus membuat handshake baru.
 Konteks handshake dibatasi maksimal 1024 byte.
 
 | Bagian | Yang dipakai |

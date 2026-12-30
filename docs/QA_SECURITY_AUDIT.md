@@ -163,3 +163,18 @@ These tests supplement, but do not replace, fuzzing and formal protocol analysis
 The unresolved RNG panic, unauthenticated handshake resource exposure, missing authenticated close, client identity lifecycle, custom-protocol review, and unaudited cryptographic dependencies prevent a production security approval.
 
 Passing CI is necessary but not sufficient. No CAVP, CMVP/FIPS 140-3, Common Criteria, or other certification is claimed.
+
+## Regression suite expansion — latest audit pass
+
+Additional unit tests were added in `src/lib.rs`:
+- Transcript part length-prefixing rejects ambiguous byte partitioning and reordered parts.
+- Record nonce encoding is checked at counter 0, 1, and `u64::MAX`.
+- The aggregate plaintext-plus-AAD budget accepts the exact limit and rejects the next byte.
+- An oversized AAD rejected before encryption does not consume the send sequence or byte budget.
+
+Additional public-API integration tests were added in `tests/quantum_integration.rs`:
+- Exact AAD limit and limit-plus-one.
+- Empty plaintext still requires a valid authentication tag.
+- Modified/truncated records and AAD mismatch are rejected without desynchronizing the next valid record.
+
+These are regression tests, not evidence that the cryptographic protocol is secure. Their execution status must be read from CI for the exact commit SHA. The ML-KEM RNG panic remains unresolved; no production workaround has been applied.

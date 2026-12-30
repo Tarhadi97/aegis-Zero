@@ -67,9 +67,11 @@ choices; it is not a claim of standards validation or security certification.
 8. No HSM/TPM integration, secure boot policy, deployment hardening, tenant
    isolation, rate limiting, or operational monitoring is included in this
    library.
-9. The two-layer AEAD construction adds complexity. No security claim should
-   be based on using two ciphers; the construction needs independent review
-   and a documented rationale or should be simplified to one approved AEAD.
+9. The current record layer uses a single AES-256-GCM AEAD with independent
+   directional keys. The 96-bit nonce is a fixed four-byte prefix followed by
+   a 64-bit sequence number; this construction requires strict session state
+   and must never be reused across the same key. A 1 GiB per-direction data
+   budget and 2^20-record limit force re-handshake before excessive GCM use.
 10. No CAVP, CMVP/FIPS 140-3, Common Criteria, or national approval has been
     obtained.
 

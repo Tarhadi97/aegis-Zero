@@ -679,6 +679,39 @@ mod tests {
     }
 
     #[test]
+    fn record_aad_is_bounded() {
+        let (mut client, mut server) = channel();
+        let oversized_aad = vec![0u8; MAX_AAD_LEN + 1];
+        assert_eq!(
+            client.seal(b"payload", &oversized_aad).err(),
+            Some(AegisError::InvalidInputLength)
+        );
+
+        let record = client.seal(b"payload", b"").expect("seal");
+        assert_eq!(
+            server.open(&record, &oversized_aad).err(),
+            Some(AegisError::InvalidInputLength)
+        );
+    }
+
+    #[test]
+    fn per_direction_gcm_usage_budget_is_enforced() {
+        let (mut client, mut server) = channel();
+        client.send.bytes_used = MAX_BYTES_PER_DIRECTION;
+        assert_eq!(
+            client.seal(b"one more byte", b"").err(),
+            Some(AegisError::SessionExhausted)
+        );
+
+        let record = client.seal(b"payload", b"").expect("seal");
+        server.receive.bytes_used = MAX_BYTES_PER_DIRECTION;
+        assert_eq!(
+            server.open(&record, b"").err(),
+            Some(AegisError::SessionExhausted)
+        );
+    }
+
+    #[test]
     fn signature_domains_are_separate() {
         let identity = IdentitySecretKey::from_seed(&[7; 64]);
         let public = identity.public_key();

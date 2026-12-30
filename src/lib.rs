@@ -718,6 +718,72 @@ mod tests {
     }
 
     #[test]
+    fn transcript_length_prefix_prevents_ambiguous_partitioning() {
+        let left = transcript_hash(&[b"ab", b"c"]);
+        let right = transcript_hash(&[b"a", b"bc"]);
+        let reordered = transcript_hash(&[b"c", b"ab"]);
+
+        assert_ne!(left, right);
+        assert_ne!(left, reordered);
+    }
+
+    #[test]
+    fn record_nonce_is_unique_at_counter_boundaries() {
+        let zero = record_nonce(0);
+        let one = record_nonce(1);
+        let maximum = record_nonce(u64::MAX);
+
+        assert_ne!(zero, one);
+        assert_ne!(one, maximum);
+        assert_ne!(zero, maximum);
+        assert_eq!(zero.as_slice(), &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(one.as_slice(), &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            maximum.as_slice(),
+            &[0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn byte_budget_accepts_exact_limit_and_rejects_next_byte() {
+        let (mut client, mut server) = channel();
+        let payload = b"exact-boundary";
+        let aad = b"metadata";
+        let used_before = MAX_BYTES_PER_DIRECTION - payload.len() as u64 - aad.len() as u64;
+        client.send.bytes_used = used_before;
+        server.receive.bytes_used = used_before;
+
+        let record = client.seal(payload, aad).expect("exact byte budget");
+        assert_eq!(
+            server.open(&record, aad).expect("peer exact byte budget").as_slice(),
+            payload
+        );
+        assert_eq!(client.send.bytes_used, MAX_BYTES_PER_DIRECTION);
+        assert_eq!(server.receive.bytes_used, MAX_BYTES_PER_DIRECTION);
+
+        assert_eq!(
+            client.seal(b"x", b"").err(),
+            Some(AegisError::SessionExhausted)
+        );
+    }
+
+    #[test]
+    fn rejected_oversized_aad_does_not_consume_send_sequence() {
+        let (mut client, _) = channel();
+        let oversized = vec![0; MAX_AAD_LEN + 1];
+
+        assert_eq!(
+            client.seal(b"payload", &oversized).err(),
+            Some(AegisError::InvalidInputLength)
+        );
+        assert_eq!(client.send.next, 0);
+        assert_eq!(client.send.bytes_used, 0);
+
+        assert!(client.seal(b"payload", b"").is_ok());
+        assert_eq!(client.send.next, 1);
+    }
+
+    #[test]
     fn signature_domains_are_separate() {
         let identity = IdentitySecretKey::from_seed(&[7; 64]);
         let public = identity.public_key();

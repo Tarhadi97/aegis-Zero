@@ -1,51 +1,46 @@
 # AEGIS Zero
 
-AEGIS Zero is an experimental Rust cryptographic-engine project exploring
-classical and post-quantum cryptographic building blocks.
+AEGIS Zero is a security-focused Rust project developing cryptographic
+building blocks with an evidence-driven path toward independent assessment.
 
-> **Security status:** research and development only. This repository is not
-> certified or approved for classified, government, national-security,
-> safety-critical, or production deployment. Automated CI success is not a
-> security certification.
+> **Security status:** research and development only. This code is not
+> certified, has not completed an independent cryptographic audit, and must
+> not protect regulated, classified, safety-critical, or production-sensitive
+> information.
 
-## Current engineering scope
+## Current implemented scope
 
-The current source tree contains:
-- AES-256-GCM and XChaCha20-Poly1305 authenticated encryption components;
-- X25519 key agreement and a Kyber-family KEM integration;
-- a Dilithium-family detached-signature integration;
-- Rust tests for hybrid key agreement, authenticated encryption, tamper
-  detection, and signature verification.
+- HKDF-SHA-256 key derivation with explicit domain separation.
+- XChaCha20-Poly1305 authenticated-encryption envelope with a versioned
+  packet format and authenticated application data.
+- Secret-key zeroization on drop and zeroizing plaintext return buffers.
+- Tests for round trips, tampering, malformed packets, and AAD mismatch.
 
-These are implementation components, not proof that the complete protocol is
-secure. In particular, peer authentication, transcript binding, key
-confirmation, downgrade resistance, key lifecycle, nonce policy, side-channel
-behaviour, and failure handling require further design and independent review.
+The key-derivation API expects high-entropy input keying material from a
+separately reviewed key-establishment mechanism. It does not implement key
+establishment or peer authentication.
+
+## Deliberate exclusions
+
+This baseline does not implement ML-KEM, ML-DSA, a network protocol, mutual
+authentication, replay protection, forward secrecy, HSM integration, or a
+validated cryptographic module. Legacy Kyber/Dilithium dependencies were
+removed from the active crate pending a standards-conformant replacement and
+independent review. Do not infer post-quantum security from this release.
 
 ## Build and test
 
-Install a current stable Rust toolchain, then run:
+Run these commands with a current stable Rust toolchain:
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-features
-cargo build --release --all-features
-```
+    cargo fmt --all -- --check
+    cargo clippy --all-targets --all-features -- -D warnings
+    cargo test --all-features
+    cargo build --release --all-features
 
-## Security
+## Security and certification
 
-Read [SECURITY.md](SECURITY.md) before reporting a vulnerability. Do not use
-this software to protect sensitive or regulated information until the
-cryptographic protocol has been independently reviewed and the target
-deployment has completed its applicable certification and authorization.
+See SECURITY.md, docs/THREAT_MODEL.md, and docs/CERTIFICATION_SCOPE.md.
 
-## Standards and deployment
-
-The project aims to track relevant standards such as NIST FIPS 203 (ML-KEM),
-FIPS 204 (ML-DSA), and applicable classical cryptographic guidance. The
-specific algorithm identifiers, implementation versions, parameter sets, and
-conformance test vectors must be verified before claiming standards
-conformance. National deployment approval is jurisdiction- and use-case-
-specific; there is no universal approval that automatically permits use in
-every country.
+Certification requires an eligible implementation, a defined module boundary,
+independent laboratory testing, and a verifiable decision from the relevant
+certification authority. CI success is not certification.

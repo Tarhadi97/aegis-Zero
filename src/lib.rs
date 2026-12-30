@@ -362,12 +362,13 @@ impl Session {
 
     /// Verifies and decrypts the next record from the peer.
     ///
-    /// A rejected record does not advance the counter.
+    /// The returned plaintext is zeroized when dropped. A rejected record does
+    /// not advance the counter.
     ///
     /// # Errors
     /// [`AegisError::InvalidInputLength`], [`AegisError::SessionExhausted`] or
     /// [`AegisError::IntegrityViolation`].
-    pub fn open(&mut self, record: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
+    pub fn open(&mut self, record: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, AegisError> {
         if !(RECORD_OVERHEAD..=MAX_PLAINTEXT_LEN + RECORD_OVERHEAD).contains(&record.len()) {
             return Err(AegisError::InvalidInputLength);
         }
@@ -385,7 +386,7 @@ impl Session {
             .map_err(|_| AegisError::IntegrityViolation)?;
 
         self.receive.next = counter + 1;
-        Ok(plaintext)
+        Ok(Zeroizing::new(plaintext))
     }
 }
 

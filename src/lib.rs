@@ -466,7 +466,7 @@ fn key_schedule(
     // Never transmit a confirmation key. Send only an HMAC over the transcript.
     let mut confirmation_key = Zeroizing::new([0; 32]);
     expand(b"server confirmation key", &mut confirmation_key)?;
-    let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(confirmation_key.as_slice())
+    let mut mac = Hmac::<Sha512>::new_from_slice(confirmation_key.as_slice())
         .map_err(|_| AegisError::OperationFailed)?;
     mac.update(DOMAIN_CONFIRMATION);
     mac.update(transcript);

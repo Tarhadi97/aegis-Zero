@@ -587,7 +587,7 @@ impl ClientHandshake {
     }
 }
 
-/// Seeds a zeroizing ChaCha20 CSPRNG from a fallible entropy source before use.
+/// Seeds a zeroizing `ChaCha20` CSPRNG from a fallible entropy source before use.
 ///
 /// The operation is never invoked if entropy acquisition fails.
 fn with_seeded_rng<R, T>(

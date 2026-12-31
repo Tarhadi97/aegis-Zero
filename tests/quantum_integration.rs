@@ -219,7 +219,6 @@ fn malformed_input_is_rejected() {
     );
 }
 
-
 #[test]
 fn oversized_handshake_context_is_rejected_before_crypto() {
     let identity = identity();
@@ -308,9 +307,14 @@ fn aad_exact_limit_is_accepted_and_limit_plus_one_is_rejected() {
 
     let (mut client, mut server) = channel(&identity());
     let boundary_aad = vec![0x5a; MAX_AAD_LEN];
-    let record = client.seal(b"boundary", &boundary_aad).expect("exact AAD limit");
+    let record = client
+        .seal(b"boundary", &boundary_aad)
+        .expect("exact AAD limit");
     assert_eq!(
-        server.open(&record, &boundary_aad).expect("open at exact AAD limit").as_slice(),
+        server
+            .open(&record, &boundary_aad)
+            .expect("open at exact AAD limit")
+            .as_slice(),
         b"boundary"
     );
 
@@ -326,7 +330,13 @@ fn empty_plaintext_is_valid_but_still_authenticated() {
     let (mut client, mut server) = channel(&identity());
     let record = client.seal(b"", AAD).expect("seal empty plaintext");
     assert_eq!(record.len(), RECORD_OVERHEAD);
-    assert_eq!(server.open(&record, AAD).expect("open empty plaintext").as_slice(), b"");
+    assert_eq!(
+        server
+            .open(&record, AAD)
+            .expect("open empty plaintext")
+            .as_slice(),
+        b""
+    );
 
     let next = client.seal(b"next", AAD).expect("next record");
     let mut tampered = next.clone();
@@ -336,7 +346,10 @@ fn empty_plaintext_is_valid_but_still_authenticated() {
         Some(AegisError::IntegrityViolation)
     );
     assert_eq!(
-        server.open(&next, AAD).expect("valid record after rejection").as_slice(),
+        server
+            .open(&next, AAD)
+            .expect("valid record after rejection")
+            .as_slice(),
         b"next"
     );
 }
@@ -358,7 +371,10 @@ fn record_length_and_aad_are_both_bound_to_authentication() {
         Some(AegisError::IntegrityViolation)
     );
     assert_eq!(
-        server.open(&record, AAD).expect("valid after invalid records").as_slice(),
+        server
+            .open(&record, AAD)
+            .expect("valid after invalid records")
+            .as_slice(),
         b"immutable payload"
     );
 }

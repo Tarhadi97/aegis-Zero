@@ -189,3 +189,17 @@ Verified against commit `c6415b6573d572c0c7b8c64957f4453ace1e50cf70ef87c560e5887
 Findings AZ-QA-002, AZ-QA-004, AZ-QA-005 and AZ-QA-008 cannot be honestly marked fixed by changing this cryptographic core alone: they require a concrete network/service adapter, application identity and authorization protocol, trust/key lifecycle implementation, and concurrency/transport integration. AZ-QA-003 requires a wire-protocol state-machine change and authenticated close semantics, with interoperability and truncation tests. AZ-QA-006 requires independent cryptographic review and dependency assurance, not a local code edit. AZ-QA-007 remains a documented transport precondition until an adapter enforces it. These remain open release blockers or integration gates.
 
 No production approval or certification claim is made.
+
+
+## ZERO-POINT adversarial harness additions
+
+The following review artifacts were added after the earlier audit pass:
+
+- `fuzz/fuzz_targets/handshake.rs`: arbitrary context and ClientHello input against the public server-handshake API.
+- `fuzz/fuzz_targets/identity_key.rs`: arbitrary byte input against public identity-key decoding.
+- `docs/SESSION_STATE.tla`: abstract bounded send/receive counter state machine.
+- `docs/FORMAL_OBLIGATIONS.md`: preconditions, postconditions, and inductive counter/byte-budget invariants.
+
+**Execution status:** these fuzz campaigns have not yet been run, and the TLA+ model has not yet been checked by TLC or Apalache. They are test/model artifacts only. They do not prove implementation refinement, cryptographic correctness, resilience to physical faults, or absence of vulnerabilities.
+
+The fuzz targets currently do not cover network admission control, concurrency scheduling, authenticated close, durable state rollback, storage corruption, power interruption, side channels, or hardware fault injection. Those require additional components and platform-specific test environments.

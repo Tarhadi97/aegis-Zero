@@ -17,12 +17,14 @@ name = "aegis-zero"
 version = "0.3.0"
 dependencies = [
  "aes-gcm",
+ "chacha20",
  "ed25519-dalek",
  "getrandom",
  "hkdf",
  "hmac",
  "ml-dsa",
  "ml-kem",
+ "rand_core",
  "sha2",
  "subtle",
  "x25519-dalek",
@@ -83,6 +85,18 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "chacha20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "rand_core",
+ "zeroize",
+]
 
 [[package]]
 name = "cipher"

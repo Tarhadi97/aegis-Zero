@@ -48,6 +48,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
+use chacha20::ChaCha20Rng;
 use ed25519_dalek::Signer as _;
 use getrandom::SysRng;
 use hkdf::Hkdf;
@@ -58,6 +59,7 @@ use ml_kem::{
     ml_kem_1024::{DecapsulationKey, EncapsulationKey},
     KeyExport,
 };
+use rand_core::{SeedableRng as _, TryRng as _};
 use sha2::{Digest, Sha512};
 use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
@@ -585,6 +587,21 @@ impl ClientHandshake {
     }
 }
 
+/// Seeds a zeroizing ChaCha20 CSPRNG from a fallible entropy source before use.
+///
+/// The operation is never invoked if entropy acquisition fails.
+fn with_seeded_rng<R, T>(
+    source: &mut R,
+    operation: impl FnOnce(&mut ChaCha20Rng) -> T,
+) -> Result<T, AegisError>
+where
+    R: rand_core::TryRng + ?Sized,
+{
+    let mut rng =
+        ChaCha20Rng::try_from_rng(source).map_err(|_| AegisError::RandomnessUnavailable)?;
+    Ok(operation(&mut rng))
+}
+
 /// Answers a client's first message with the server's channel and the signed reply
 /// to send back. The server keeps no other handshake state.
 ///
@@ -595,9 +612,6 @@ impl ClientHandshake {
 /// # Errors
 /// [`AegisError`] for malformed input or a failed operation.
 ///
-/// # Panics
-/// Panics if the operating system cannot supply randomness during ML-KEM
-/// encapsulation.
 pub fn server_handshake(
     identity: &IdentitySecretKey,
     client_hello: &[u8],
@@ -620,7 +634,10 @@ pub fn server_handshake(
     if !classical_shared.was_contributory() {
         return Err(AegisError::InvalidPublicKey);
     }
-    let (ciphertext, quantum_shared) = quantum_public.encapsulate();
+    let mut system_rng = SysRng;
+    let (ciphertext, quantum_shared) = with_seeded_rng(&mut system_rng, |rng| {
+        quantum_public.encapsulate_with_rng(rng)
+    })?;
     let quantum_shared = Zeroizing::new(quantum_shared);
 
     let mut hello = Vec::with_capacity(SERVER_HELLO_LEN);
@@ -660,6 +677,36 @@ mod tests {
             .finish(&identity.public_key(), &reply, b"ctx")
             .expect("client");
         (client, server)
+    }
+
+    #[test]
+    fn mlkem_entropy_failure_returns_error_without_running_encapsulation() {
+        struct FailingRng;
+
+        impl rand_core::TryRng for FailingRng {
+            type Error = std::io::Error;
+
+            fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+                Err(std::io::Error::other("injected entropy failure"))
+            }
+
+            fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+                Err(std::io::Error::other("injected entropy failure"))
+            }
+
+            fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), Self::Error> {
+                Err(std::io::Error::other("injected entropy failure"))
+            }
+        }
+
+        let mut source = FailingRng;
+        let mut operation_called = false;
+        let result = with_seeded_rng(&mut source, |_| {
+            operation_called = true;
+        });
+
+        assert_eq!(result, Err(AegisError::RandomnessUnavailable));
+        assert!(!operation_called, "ML-KEM must not run with failed entropy");
     }
 
     #[test]

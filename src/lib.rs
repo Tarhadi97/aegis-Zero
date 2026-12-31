@@ -48,10 +48,10 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
-use hmac::{Hmac, Mac};
 use ed25519_dalek::Signer as _;
 use getrandom::SysRng;
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use ml_dsa::{signature::Keypair as _, EncodedVerifyingKey, MlDsa87};
 use ml_kem::{
     kem::{Decapsulate, Encapsulate},
@@ -305,7 +305,10 @@ struct Direction {
 /// Each direction has an independent key, and the counter never repeats.
 fn record_nonce(counter: u64) -> Nonce<aes_gcm::aead::consts::U12> {
     let mut bytes = [0u8; 12];
-    bytes.split_at_mut(4).1.copy_from_slice(&counter.to_be_bytes());
+    bytes
+        .split_at_mut(4)
+        .1
+        .copy_from_slice(&counter.to_be_bytes());
     bytes.into()
 }
 
@@ -369,7 +372,13 @@ impl Session {
 
         let nonce = record_nonce(counter);
         Aes256Gcm::new((&self.send.aead_key).into())
-            .encrypt(&nonce, Payload { msg: plaintext, aad })
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
             .map_err(|_| AegisError::OperationFailed)
     }
 

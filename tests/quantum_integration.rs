@@ -232,7 +232,9 @@ fn oversized_handshake_context_is_rejected_before_crypto() {
 
     let (_, valid_reply) = server_handshake(&identity, &client_hello, CONTEXT).expect("server");
     assert_eq!(
-        pending.finish(&identity.public_key(), &valid_reply, &oversized).err(),
+        pending
+            .finish(&identity.public_key(), &valid_reply, &oversized)
+            .err(),
         Some(AegisError::InvalidInputLength)
     );
 }
@@ -246,7 +248,9 @@ fn oversized_messages_are_refused() {
         Err(AegisError::MessageTooLarge)
     );
     assert_eq!(
-        server.open(&vec![0; MAX_PLAINTEXT_LEN + RECORD_OVERHEAD + 1], AAD).err(),
+        server
+            .open(&vec![0; MAX_PLAINTEXT_LEN + RECORD_OVERHEAD + 1], AAD)
+            .err(),
         Some(AegisError::InvalidInputLength)
     );
 }

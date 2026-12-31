@@ -355,7 +355,9 @@ impl Session {
             .map_err(|_| AegisError::InvalidInputLength)?
             .checked_add(u64::try_from(aad.len()).map_err(|_| AegisError::InvalidInputLength)?)
             .ok_or(AegisError::SessionExhausted)?;
-        let new_bytes = self.send.bytes_used
+        let new_bytes = self
+            .send
+            .bytes_used
             .checked_add(record_bytes)
             .filter(|total| *total <= MAX_BYTES_PER_DIRECTION)
             .ok_or(AegisError::SessionExhausted)?;
@@ -394,7 +396,9 @@ impl Session {
             .map_err(|_| AegisError::InvalidInputLength)?
             .checked_add(u64::try_from(aad.len()).map_err(|_| AegisError::InvalidInputLength)?)
             .ok_or(AegisError::SessionExhausted)?;
-        let new_bytes = self.receive.bytes_used
+        let new_bytes = self
+            .receive
+            .bytes_used
             .checked_add(record_bytes)
             .filter(|total| *total <= MAX_BYTES_PER_DIRECTION)
             .ok_or(AegisError::SessionExhausted)?;
@@ -755,7 +759,10 @@ mod tests {
 
         let record = client.seal(payload, aad).expect("exact byte budget");
         assert_eq!(
-            server.open(&record, aad).expect("peer exact byte budget").as_slice(),
+            server
+                .open(&record, aad)
+                .expect("peer exact byte budget")
+                .as_slice(),
             payload
         );
         assert_eq!(client.send.bytes_used, MAX_BYTES_PER_DIRECTION);

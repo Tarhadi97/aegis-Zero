@@ -55,9 +55,13 @@ choices; it is not a claim of standards validation or security certification.
 4. The long-term identity seed requires a defined protected storage, rotation,
    revocation, backup, and recovery design. An in-memory seed API is not a
    production key-management solution.
-5. The server handshake API may depend on a KEM encapsulation API whose
-   randomness failure behavior must be verified. Any panic path in production
-   cryptographic operations is a release blocker.
+5. The server handshake currently seeds a zeroizing ChaCha20-based CSPRNG
+   through a fallible OS-entropy interface before calling ML-KEM's caller-RNG
+   encapsulation API. An injected entropy-failure unit test checks that the
+   KEM operation is not invoked on failure. This mitigates the previously
+   identified infallible RNG panic path, but does not establish DRBG validation,
+   formal correctness, side-channel resistance, or independent review. The
+   ML-KEM implementation itself remains unaudited.
 6. Record plaintext and intermediate secret lifetimes require careful review.
    Decrypted plaintext is returned in a zeroizing buffer; callers must not
    copy it into ordinary non-zeroizing allocations without a documented need.

@@ -173,7 +173,7 @@ Additional public-API integration tests were added in `tests/quantum_integration
 - Empty plaintext still requires a valid authentication tag.
 - Modified/truncated records and AAD mismatch are rejected without desynchronizing the next valid record.
 
-These are regression tests, not evidence that the cryptographic protocol is secure. Their execution status must be read from CI for the exact commit SHA. The ML-KEM RNG panic remains unresolved; no production workaround has been applied.
+These are regression tests, not evidence that the cryptographic protocol is secure. Their execution status must be read from CI for the exact commit SHA. The previously identified ML-KEM infallible-RNG panic path has been mitigated at the AEGIS integration boundary with fallible OS-entropy acquisition and a seeded ChaCha20Rng. Independent review of the RNG construction and ML-KEM API contract remains required; this is not a validated FIPS/CNSA DRBG claim.
 
 
 ## Latest verification and disposition

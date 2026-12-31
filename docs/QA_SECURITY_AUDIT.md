@@ -16,17 +16,13 @@ Audited revision: `security/independent-review-v1` (PR #15). Findings below are 
 ### AZ-QA-001 — ML-KEM encapsulation can panic on system RNG failure
 
 Severity: **High — release blocker**  
-Status: **Open**
+Status: **Mitigated in current source; independent review still required**
 
-Evidence: `server_handshake()` calls `EncapsulationKey::encapsulate()`. The current ML-KEM API's convenience method uses the system RNG through an infallible RNG interface. The function documentation explicitly acknowledges a possible panic. The release profile sets `panic = "abort"`, so this can terminate the process instead of returning `AegisError::RandomnessUnavailable`.
+Evidence: `server_handshake()` now obtains OS entropy through fallible `SysRng` seeding of a zeroizing `ChaCha20Rng`, then calls `encapsulate_with_rng()`. Entropy acquisition failure maps to `AegisError::RandomnessUnavailable` before encapsulation is invoked. Unit test `mlkem_entropy_failure_returns_error_without_running_encapsulation` injects a failing RNG and verifies the operation closure is not run.
 
-Impact: a host entropy failure can terminate the server process during handshake. This is especially serious in long-lived services.
+Residual risk: this removes the identified infallible OS-RNG call path at the AEGIS integration boundary, but does not establish a formal proof of the DRBG integration, implementation side-channel properties, or FIPS/CNSA approval. The ChaCha20-based generator is not claimed to be a validated NIST/CNSA DRBG, and the ML-KEM dependency remains unaudited.
 
-Required remediation:
-1. Replace the infallible convenience call with a reviewed RNG integration that has a fallible OS-entropy acquisition boundary and a cryptographically secure, correctly seeded generator for the complete encapsulation operation; or adopt a vetted ML-KEM API that propagates RNG errors.
-2. Do not use a fixed seed, deterministic test API, panic catching, or a preflight-only entropy check as a production workaround.
-3. Add an injectable RNG failure test proving the handshake returns an error and does not panic.
-4. Until fixed and tested, do not deploy this handshake server in production.
+Disposition: close the specific panic-path defect only after independent review of the RNG construction and ML-KEM API contract. Until then, treat this finding as mitigated, not fully closed.
 
 ### AZ-QA-002 — Unauthenticated handshake permits expensive resource consumption
 
@@ -160,7 +156,7 @@ These tests supplement, but do not replace, fuzzing and formal protocol analysis
 
 **NOT APPROVED FOR PRODUCTION.**
 
-The unresolved RNG panic, unauthenticated handshake resource exposure, missing authenticated close, client identity lifecycle, custom-protocol review, and unaudited cryptographic dependencies prevent a production security approval.
+The remaining unauthenticated-handshake resource exposure, missing authenticated close, client identity lifecycle, trust/key lifecycle, custom-protocol review, and unaudited cryptographic dependencies prevent a production security approval. The prior ML-KEM infallible-RNG panic path has been mitigated in source and covered by an injected-failure unit test, but its replacement still requires independent review.
 
 Passing CI is necessary but not sufficient. No CAVP, CMVP/FIPS 140-3, Common Criteria, or other certification is claimed.
 
@@ -178,3 +174,18 @@ Additional public-API integration tests were added in `tests/quantum_integration
 - Modified/truncated records and AAD mismatch are rejected without desynchronizing the next valid record.
 
 These are regression tests, not evidence that the cryptographic protocol is secure. Their execution status must be read from CI for the exact commit SHA. The ML-KEM RNG panic remains unresolved; no production workaround has been applied.
+
+
+## Latest verification and disposition
+
+Verified against commit `c6415b6573d572c0c7b8c64957f4453ace1e50cf70ef87c560e58876c28c579c` on PR #15:
+
+- GitHub Actions workflow `AEGIS Zero CI`: **success**.
+- GitHub Actions workflow `audit`: **success**.
+- These results establish only that the configured automated jobs passed for that commit. They do not establish external audit, formal verification, protocol security, or production readiness.
+
+### Remediation boundary
+
+Findings AZ-QA-002, AZ-QA-004, AZ-QA-005 and AZ-QA-008 cannot be honestly marked fixed by changing this cryptographic core alone: they require a concrete network/service adapter, application identity and authorization protocol, trust/key lifecycle implementation, and concurrency/transport integration. AZ-QA-003 requires a wire-protocol state-machine change and authenticated close semantics, with interoperability and truncation tests. AZ-QA-006 requires independent cryptographic review and dependency assurance, not a local code edit. AZ-QA-007 remains a documented transport precondition until an adapter enforces it. These remain open release blockers or integration gates.
+
+No production approval or certification claim is made.

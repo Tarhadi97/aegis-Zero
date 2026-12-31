@@ -59,7 +59,7 @@ use ml_kem::{
     ml_kem_1024::{DecapsulationKey, EncapsulationKey},
     KeyExport,
 };
-use rand_core::{SeedableRng as _, TryRng as _};
+use rand_core::SeedableRng as _;
 use sha2::{Digest, Sha512};
 use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};

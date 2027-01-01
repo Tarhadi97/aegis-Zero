@@ -681,7 +681,7 @@ fn a_handshake_fits_in_a_one_megabyte_stack() {
 #[test]
 fn every_error_has_its_own_message() {
     use AegisError as E;
-    let errors: [Box<dyn std::error::Error>; 12] = [
+    let errors: [Box<dyn std::error::Error>; 14] = [
         E::RandomnessUnavailable,
         E::InvalidInputLength,
         E::UnsupportedVersion,
@@ -694,11 +694,13 @@ fn every_error_has_its_own_message() {
         E::Closed,
         E::FaultDetected,
         E::SessionInvalidatedByFork,
+        E::UnknownKey,
+        E::DuplicateKeyId,
     ]
     .map(Into::into);
     let mut messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
     assert!(messages.iter().all(|message| !message.is_empty()));
     messages.sort();
     messages.dedup();
-    assert_eq!(messages.len(), 12);
+    assert_eq!(messages.len(), 14);
 }

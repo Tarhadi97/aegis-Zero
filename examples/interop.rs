@@ -4,14 +4,17 @@
 //! the bytes. A program using a socket does the same, and must likewise refuse an
 //! oversized length before allocating memory for it.
 //!
-//! Usage: `interop server|client <own seed, hex> <peer public key, hex>`
+//! Usage: `interop server|client <own seed, hex> <peer public key, hex>`, or
+//! `interop vault` to exchange stored data and audit checkpoints.
 
 use std::error::Error;
 use std::io::{Read, Write};
 
 use aegis_zero::{
-    server_handshake, ClientHandshake, IdentityPublicKey, IdentitySecretKey, Session,
-    MAX_PLAINTEXT_LEN, RECORD_OVERHEAD,
+    ledger, server_handshake,
+    vault::{Keyring, Place},
+    ClientHandshake, IdentityPublicKey, IdentitySecretKey, Session, MAX_PLAINTEXT_LEN,
+    RECORD_OVERHEAD,
 };
 
 const CONTEXT: &[u8] = b"interop";
@@ -52,6 +55,9 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments == ["vault"] {
+        return stored_data();
+    }
     let [role, seed, peer] = arguments.as_slice() else {
         return Err("usage: interop server|client <seed hex> <peer public key hex>".into());
     };
@@ -69,6 +75,36 @@ fn main() -> Result<()> {
         "client" => connect(&own, &peer),
         _ => Err("the role is server or client".into()),
     }
+}
+
+/// Each side opens what the other sealed, and checks what the other signed.
+fn stored_data() -> Result<()> {
+    let master: [u8; 32] = receive()?.try_into().map_err(|_| "a key is 32 bytes")?;
+    let (subject, record, field) = (receive()?, receive()?, receive()?);
+    let version = receive()?.try_into().map_err(|_| "a version is 8 bytes")?;
+    let (wrapped, sealed) = (receive()?, receive()?);
+    let seed: [u8; 64] = receive()?.try_into().map_err(|_| "a seed is 64 bytes")?;
+    let name = receive()?;
+    let events = [receive()?, receive()?, receive()?];
+    let checkpoint = receive()?;
+
+    let keyring = Keyring::new(7, &master);
+    let place = Place {
+        record: &record,
+        field: &field,
+        version: u64::from_be_bytes(version),
+    };
+    let value = keyring
+        .open_subject(&subject, &wrapped)?
+        .open(&place, &sealed)?;
+    let auditor = IdentitySecretKey::from_seed(&seed);
+    let log = ledger::verify(&name, &events, &checkpoint, &auditor.public_key())?;
+
+    let (key, wrapped) = keyring.create_subject(&subject)?;
+    send(&value)?;
+    send(&wrapped)?;
+    send(&key.seal(&place, &value)?)?;
+    send(&log.checkpoint(&auditor)?)
 }
 
 /// Opens the next record, which must carry data.

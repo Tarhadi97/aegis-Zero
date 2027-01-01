@@ -1,0 +1,108 @@
+name: Long tests
+
+# Hours of testing that do not fit in a pull request. Runs every night on main.
+on:
+  schedule:
+    - cron: "17 18 * * *" # 02:17 WITA
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/soak.yml
+      - fuzz/**
+
+permissions: {}
+
+concurrency:
+  group: long-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [handshake, public_key, signature, record, vault, ledger]
+    env:
+      TARGET: ${{ matrix.target }}
+      # An hour for each target at night, a minute to check a change to the job.
+      FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '60' || '3600' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install nightly Rust and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked --version 0.13.2
+
+      - name: Keep what earlier nights found
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: corpus-${{ matrix.target }}-
+
+      - name: Fuzz with AddressSanitizer
+        run: cargo +nightly fuzz run "$TARGET" -- -max_total_time="$FUZZ_SECONDS" -timeout=60
+
+      - name: Keep the input that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-${{ matrix.target }}
+          path: fuzz/artifacts/
+
+  mutants:
+    name: Mutation testing ${{ matrix.shard }}/4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust and cargo-mutants
+        run: |
+          rustup toolchain install
+          cargo install cargo-mutants --locked --version 27.1.0
+
+      # Breaks the library on purpose, one change at a time. A change that no
+      # test notices fails the job.
+      - name: Every deliberate bug must be caught by a test
+        run: cargo mutants --jobs 2 --shard "$SHARD/4"
+
+  stress:
+    name: Stress tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      AEGIS_CHAOS_RUNS: ${{ github.event_name == 'pull_request' && '1000' || '100000' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Hostile network, long
+        run: cargo test --release --locked --test chaos
+
+      - name: Random histories of stored data, long
+        run: cargo test --release --locked --test data_protection random_histories

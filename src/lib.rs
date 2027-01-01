@@ -1,6 +1,9 @@
 //! # aegis-Zero
 //!
-//! Experimental hybrid post-quantum secure channel.
+//! Experimental hybrid post-quantum secure channel, with encryption for stored
+//! data ([`vault`]) and a signed audit log ([`ledger`]).
+//!
+//! The channel:
 //!
 //! * Key exchange: X25519 + ML-KEM-1024, with one-time keys on both sides.
 //! * Server authentication: Ed25519 + ML-DSA-87; both signatures must verify, and
@@ -88,6 +91,9 @@ use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+pub mod ledger;
+pub mod vault;
+
 const VERSION: u8 = 5;
 
 // The last byte inside every record.
@@ -144,7 +150,7 @@ pub enum AegisError {
     RandomnessUnavailable,
     /// An input has the wrong length.
     InvalidInputLength,
-    /// The peer speaks another protocol version.
+    /// The peer or the stored data uses a version this library does not know.
     UnsupportedVersion,
     /// A public key is malformed or weak.
     InvalidPublicKey,
@@ -166,6 +172,10 @@ pub enum AegisError {
     /// The process was forked after this handshake or session was made. The copy
     /// must not use it: it would repeat the other process's nonces.
     SessionInvalidatedByFork,
+    /// The keyring has no master key with the id a wrapped key names.
+    UnknownKey,
+    /// The keyring already holds a master key under this id.
+    DuplicateKeyId,
 }
 
 impl core::fmt::Display for AegisError {
@@ -183,6 +193,8 @@ impl core::fmt::Display for AegisError {
             Self::Closed => "channel closed",
             Self::FaultDetected => "consistency check failed",
             Self::SessionInvalidatedByFork => "session belongs to another process",
+            Self::UnknownKey => "unknown master key",
+            Self::DuplicateKeyId => "master key id already in use",
         })
     }
 }
@@ -419,17 +431,14 @@ pub struct Session {
     owner: u32,
 }
 
-/// The running process, to notice a `fork`.
-#[cfg(any(unix, windows))]
+/// The running process, to notice a `fork`. Only Unix and Windows are asked:
+/// other targets, such as WebAssembly, cannot fork, and asking them panics.
 fn process_id() -> u32 {
-    std::process::id()
-}
-
-/// Other targets, such as WebAssembly, cannot fork, and asking them for a
-/// process ID panics.
-#[cfg(not(any(unix, windows)))]
-fn process_id() -> u32 {
-    0
+    if cfg!(any(unix, windows)) {
+        std::process::id()
+    } else {
+        0
+    }
 }
 
 fn owned_here(owner: u32) -> Result<(), AegisError> {

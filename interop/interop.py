@@ -46,6 +46,7 @@ DOMAIN_MESSAGE = b"AEGIS-ZERO signed message v1"
 DOMAIN_SERVER_HELLO = b"AEGIS-ZERO v5 server hello"
 DOMAIN_CLIENT_PROOF = b"AEGIS-ZERO v5 client proof"
 DOMAIN_KEY_SCHEDULE = b"AEGIS-ZERO v5 key schedule"
+DOMAIN_CHECKPOINT = b"AEGIS-ZERO ledger checkpoint v1"
 
 
 def check(condition, what):
@@ -167,9 +168,9 @@ class Direction:
 class Peer:
     """The Rust program, spoken to over its standard input and output."""
 
-    def __init__(self, binary, role, seed, peer_public):
+    def __init__(self, binary, role, *arguments):
         self.process = subprocess.Popen(
-            [binary, role, seed.hex(), peer_public.hex()],
+            [binary, role, *(argument.hex() for argument in arguments)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -269,8 +270,116 @@ def python_server_rust_client(binary):
     peer.finish()
 
 
+# Stored data and audit log, written from docs/VAULT.md.
+
+
+def encode(*parts):
+    return b"".join(struct.pack(">Q", len(part)) + part for part in parts)
+
+
+def layers(key, salt, context):
+    prk = hmac.new(salt, key, hashlib.sha512).digest()
+    keys = hmac.new(prk, context + b"\x01", hashlib.sha512).digest()
+    return AESGCM(keys[:32]), ChaCha20Poly1305(hchacha20(keys[32:], bytes(16)))
+
+
+def vault_encrypt(key, salt, context, plaintext):
+    aes, xchacha = layers(key, salt, context)
+    inner = aes.encrypt(bytes(12), plaintext, context)
+    return xchacha.encrypt(bytes(12), inner, context)
+
+
+def vault_decrypt(key, salt, context, ciphertext):
+    aes, xchacha = layers(key, salt, context)
+    inner = xchacha.decrypt(bytes(12), ciphertext, context)
+    return aes.decrypt(bytes(12), inner, context)
+
+
+def key_header(key_id):
+    return b"\x01" + struct.pack(">I", key_id)
+
+
+def wrap_key(master, key_id, subject, key, salt):
+    header = key_header(key_id)
+    context = encode(b"AEGIS-ZERO vault v1 subject key", header, subject)
+    return header + salt + vault_encrypt(master, salt, context, key)
+
+
+def unwrap_key(master, key_id, subject, wrapped):
+    header, salt, body = wrapped[:5], wrapped[5:37], wrapped[37:]
+    check(header == key_header(key_id), "wrapped key header")
+    context = encode(b"AEGIS-ZERO vault v1 subject key", header, subject)
+    return vault_decrypt(master, salt, context, body)
+
+
+def value_context(subject, record, field, version):
+    return encode(
+        b"AEGIS-ZERO vault v1 value", b"\x01", subject, record, field, version
+    )
+
+
+def seal_value(key, context, salt, plaintext):
+    return b"\x01" + salt + vault_encrypt(key, salt, context, plaintext)
+
+
+def open_value(key, context, sealed):
+    check(sealed[:1] == b"\x01", "sealed value format")
+    return vault_decrypt(key, sealed[1:33], context, sealed[33:])
+
+
+def ledger_head(name, events):
+    head = transcript_hash(b"AEGIS-ZERO ledger v1 start", name)
+    for number, event in enumerate(events, 1):
+        head = transcript_hash(
+            b"AEGIS-ZERO ledger v1 event", head, struct.pack(">Q", number), event
+        )
+    return head
+
+
+def stored_data(binary):
+    rust = Peer(binary, "vault")
+    master, key, subject = os.urandom(32), os.urandom(32), b"customer-42"
+    record, field, version = b"account-7", b"balance", os.urandom(8)
+    value = os.urandom(1000)
+    context = value_context(subject, record, field, version)
+    seed, name, events = os.urandom(64), b"branch-7", [b"opened", b"", os.urandom(300)]
+    auditor = Identity(seed)
+    count, head = struct.pack(">Q", len(events)), ledger_head(name, events)
+    statement = transcript_hash(name, count, head)
+    for frame in (
+        master,
+        subject,
+        record,
+        field,
+        version,
+        wrap_key(master, 7, subject, key, os.urandom(32)),
+        seal_value(key, context, os.urandom(32), value),
+        seed,
+        name,
+        *events,
+        count + head + auditor.sign(DOMAIN_CHECKPOINT, statement),
+    ):
+        rust.send(frame)
+
+    check(rust.receive() == value, "Rust read another value than Python sealed")
+    rust_key = unwrap_key(master, 7, subject, rust.receive())
+    check(open_value(rust_key, context, rust.receive()) == value, "value from Rust")
+    checkpoint = rust.receive()
+    check(checkpoint[:72] == count + head, "checkpoint from Rust")
+    verify(auditor.public, DOMAIN_CHECKPOINT, statement, checkpoint[72:])
+    rust.finish()
+
+
 def print_vectors():
-    """The values pinned in the unit tests of src/lib.rs."""
+    """The values pinned in the tests of the Rust side."""
+    master, key = bytes([0x11]) * 32, bytes([0x22]) * 32
+    subject, one = b"customer-42", struct.pack(">Q", 1)
+    context = value_context(subject, b"account-7", b"balance", one)
+    wrapped = wrap_key(master, 1, subject, key, bytes([0x33]) * 32)
+    print("wrapped subject key", wrapped.hex())
+    sealed = seal_value(key, context, bytes([0x44]) * 32, b"150000000")
+    print("sealed value       ", sealed.hex())
+    print("ledger head        ", ledger_head(b"branch-7", [b"first", b"second"]).hex())
     transcript = transcript_hash(
         b"context", b"identity", b"client hello", b"server share"
     )
@@ -304,6 +413,8 @@ def main():
     print("ok: Python client, Rust server")
     python_server_rust_client(sys.argv[1])
     print("ok: Rust client, Python server")
+    stored_data(sys.argv[1])
+    print("ok: stored values and audit checkpoints, both ways")
 
 
 if __name__ == "__main__":

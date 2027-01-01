@@ -54,6 +54,13 @@ with `session.verify_client(&client_public, &proof)`.
 
 `examples/interop.rs` shows how to frame the messages over a byte stream.
 
+## Stored data and audit log
+
+`vault` encrypts stored values with one key per person and binds each value to its
+place; `ledger` keeps a signed, tamper-evident audit log. Neither has been
+reviewed by a cryptographer. Read [docs/VAULT.md](docs/VAULT.md) (Indonesian)
+first.
+
 ## Rules for the application
 
 * Get the other side's public key through a route you trust.

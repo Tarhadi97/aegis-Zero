@@ -36,7 +36,7 @@ with a quantum computer later; sees message sizes and timing.
 | Recording now, decrypting later | ML-KEM-1024 together with X25519 |
 | Later theft of an identity key | One-time keys; identity keys only sign |
 | Modified, replayed, reordered, reflected records | Two AEADs, counters, keys per direction |
-| Cut-off stream | Authenticated closing record |
+| Cut-off stream | Authenticated closing record |\n| Per-direction volume exhaustion | 256 GiB byte budget, checked on send and receive |\n| Oversized associated data | 64 KiB per-record AAD limit |
 | Relayed client login | Client proof signs the channel binding |
 | Cross-purpose use of a signature | Separate domains |
 | Weak or small-order public keys | Rejected |
@@ -48,9 +48,9 @@ with a quantum computer later; sees message sizes and timing.
 2. **ML-KEM and ML-DSA implementations** in Rust have not been independently
    audited. Standardised algorithms do not make an implementation assured.
 3. **Denial of service.** A handshake is unauthenticated and costs the server
-   about 1 ms of CPU. The library does not yet provide a built-in admission
+   cryptographic CPU. The library does not yet provide a built-in admission
    limiter; applications must limit rates and concurrency before calling
-   `server_handshake`, and set transport timeouts.
+   `server_handshake`, and set transport timeouts. This remains an open finding (M5).
 4. **Key management.** Storage, rotation, revocation and recovery of identity
    seeds are the application's job. To rotate a server key, give clients the new
    public key first; a client can retry with the old one during the change.

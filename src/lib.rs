@@ -520,7 +520,12 @@ impl Session {
     /// [`AegisError::SessionInvalidatedByFork`], [`AegisError::FaultDetected`]
     /// or [`AegisError::OperationFailed`].
     pub fn close(&mut self, aad: &[u8]) -> Result<Vec<u8>, AegisError> {
+        let sent_bytes = self.sent_bytes.saturating_add(aad.len() as u64);
+        if sent_bytes > MAX_BYTES {
+            return Err(AegisError::SessionExhausted);
+        }
         let record = self.seal_record(RECORD_CLOSE, &[], aad, MAX_RECORDS)?;
+        self.sent_bytes = sent_bytes;
         self.sent_close = true;
         Ok(record)
     }
@@ -606,17 +611,15 @@ impl Session {
             Some(RECORD_CLOSE) if buffer.is_empty() => None,
             _ => return Err(AegisError::IntegrityViolation),
         };
-        // The peer is held to the same data limit as this side's own sending.
-        if let Some(data) = &message {
-            let received_bytes = self
-                .received_bytes
-                .saturating_add(data.len() as u64)
-                .saturating_add(aad.len() as u64);
-            if received_bytes > MAX_BYTES {
-                return Err(AegisError::SessionExhausted);
-            }
-            self.received_bytes = received_bytes;
+        // Count AAD on every record, including the authenticated closing record.
+        let received_bytes = self
+            .received_bytes
+            .saturating_add(message.as_ref().map_or(0, |data| data.len()) as u64)
+            .saturating_add(aad.len() as u64);
+        if received_bytes > MAX_BYTES {
+            return Err(AegisError::SessionExhausted);
         }
+        self.received_bytes = received_bytes;
 
         self.receive.next.set(counter + 1);
         self.peer_closed = message.is_none();
@@ -973,10 +976,12 @@ mod tests {
             "refused data must not use a number"
         );
 
-        // Closing and receiving stay possible.
-        let goodbye = client.close(b"header").expect("close");
+        // Closing is still possible when its AAD fits the remaining budget.
+        assert_eq!(client.close(b"x"), Err(AegisError::SessionExhausted));
         assert!(server.open(&record, b"abcde").expect("open").is_some());
-        assert_eq!(server.open(&goodbye, b"header"), Ok(None));
+        // A close with no AAD remains possible at the exact data limit.
+        let goodbye = client.close(b"").expect("close");
+        assert_eq!(server.open(&goodbye, b""), Ok(None));
     }
 
     #[test]
@@ -1185,6 +1190,20 @@ mod tests {
         let record = client.seal(b"xy", aad).expect("seal");
         assert!(server.open(&record, aad).is_ok());
         assert_eq!(server.received_bytes, MAX_BYTES);
+
+        // Closing AAD also consumes the remaining byte budget on both sides.
+        let (mut client, mut server) = channel();
+        client.sent_bytes = MAX_BYTES - 3;
+        server.received_bytes = MAX_BYTES - 3;
+        let goodbye = client.close(b"end").expect("close at exact limit");
+        assert_eq!(client.sent_bytes, MAX_BYTES);
+        assert_eq!(server.open(&goodbye, b"end"), Ok(None));
+        assert_eq!(server.received_bytes, MAX_BYTES);
+
+        let (mut client, _) = channel();
+        client.sent_bytes = MAX_BYTES;
+        assert_eq!(client.close(b"x"), Err(AegisError::SessionExhausted));
+        assert!(!client.sent_close, "refused close must not close the session");
     }
 
     #[test]

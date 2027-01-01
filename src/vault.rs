@@ -352,3 +352,74 @@ fn decrypt(
         .map_err(|_| AegisError::IntegrityViolation)?;
     Ok(buffer)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_are_bound_to_subject_record_field_and_version() {
+        let master = [7u8; KEY_LEN];
+        let keyring = Keyring::new(1, &master);
+        let (subject, _) = keyring.create_subject(b"customer-1").expect("subject");
+        let place = Place {
+            record: b"account-1",
+            field: b"balance",
+            version: 4,
+        };
+        let sealed = subject.seal(&place, b"1000").expect("seal");
+
+        assert_eq!(&*subject.open(&place, &sealed).expect("open"), b"1000");
+        assert!(subject.open(&Place { record: b"account-2", ..place }, &sealed).is_err());
+        assert!(subject.open(&Place { field: b"limit", ..place }, &sealed).is_err());
+        assert!(subject.open(&Place { version: 5, ..place }, &sealed).is_err());
+
+        let (other_subject, _) = keyring.create_subject(b"customer-2").expect("other subject");
+        assert!(other_subject.open(&place, &sealed).is_err());
+    }
+
+    #[test]
+    fn modified_and_malformed_values_are_rejected() {
+        let master = [9u8; KEY_LEN];
+        let keyring = Keyring::new(3, &master);
+        let (subject, _) = keyring.create_subject(b"customer-3").expect("subject");
+        let place = Place {
+            record: b"account-3",
+            field: b"status",
+            version: 1,
+        };
+        let sealed = subject.seal(&place, b"active").expect("seal");
+
+        let mut modified = sealed.clone();
+        let last = modified.len() - 1;
+        modified[last] ^= 1;
+        assert!(subject.open(&place, &modified).is_err());
+        assert!(subject.open(&place, &sealed[..SEALED_OVERHEAD - 1]).is_err());
+        assert!(subject.open(&place, &vec![0u8; SEALED_OVERHEAD + MAX_PLAINTEXT_LEN + 1]).is_err());
+    }
+
+    #[test]
+    fn wrapped_subject_keys_can_be_rewrapped_during_master_rotation() {
+        let old_master = [11u8; KEY_LEN];
+        let new_master = [12u8; KEY_LEN];
+        let old_keyring = Keyring::new(10, &old_master);
+        let (subject, wrapped_old) = old_keyring.create_subject(b"customer-10").expect("subject");
+
+        let mut new_keyring = Keyring::new(11, &new_master);
+        new_keyring.add_old_key(10, &old_master).expect("add old key");
+        let wrapped_new = new_keyring
+            .rewrap_subject(b"customer-10", &wrapped_old)
+            .expect("rewrap");
+
+        assert_eq!(master_key_id(&wrapped_old).expect("old id"), 10);
+        assert_eq!(master_key_id(&wrapped_new).expect("new id"), 11);
+        assert!(new_keyring.open_subject(b"customer-10", &wrapped_new).is_ok());
+        assert!(new_keyring.open_subject(b"another-customer", &wrapped_new).is_err());
+
+        let place = Place { record: b"r", field: b"f", version: 1 };
+        let value = subject.seal(&place, b"preserved").expect("seal");
+        let reopened = new_keyring.open_subject(b"customer-10", &wrapped_new).expect("open");
+        assert_eq!(&*reopened.open(&place, &value).expect("value"), b"preserved");
+    }
+}

@@ -63,7 +63,7 @@ with `session.verify_client(&client_public, &proof)`.
   the write, so that records leave in the order they were sealed.
 * After any error from `open`, drop the connection.
 * If the connection ends while `peer_closed()` is false, data is missing.
-* Never duplicate a process that holds a session (`fork`, cloned machine).
+* **JANGAN fork proses yang memegang sesi** atau menggandakan VM yang memegang sesi. `seal`/`open` menolak sesi jika PID proses berubah, tetapi snapshot/clone VM yang mempertahankan PID tidak dapat dideteksi.
 * Limit the rate and number of handshakes, and set network timeouts.
 * Handshakes need about 400 KiB of stack; very small thread stacks overflow.
 

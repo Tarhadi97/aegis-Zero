@@ -42,6 +42,12 @@ SIGNATURE_LEN = 64 + 4627
 CONTEXT = b"interop"
 AAD = b"frame"
 
+MAX_PLAINTEXT_LEN = 16 * 1024 * 1024
+MAX_RECORDS = 1 << 24
+MAX_BYTES = 1 << 38
+MAX_AAD_LEN = 64 * 1024
+RECORD_OVERHEAD = 33
+
 DOMAIN_MESSAGE = b"AEGIS-ZERO signed message v1"
 DOMAIN_SERVER_HELLO = b"AEGIS-ZERO v5 server hello"
 DOMAIN_CLIENT_PROOF = b"AEGIS-ZERO v5 client proof"
@@ -134,11 +140,15 @@ def hchacha20(key, nonce16):
 
 
 class Direction:
-    """The record keys and counter of one direction."""
+    """The record keys and bounded counter of one protocol direction."""
 
     def __init__(self, keys):
         self.aes_key, self.chacha_key = keys
         self.counter = 0
+        self.sent_bytes = 0
+        self.received_bytes = 0
+        self.sent_closed = False
+        self.peer_closed = False
 
     def _ciphers(self):
         counter = self.counter.to_bytes(8, "big")
@@ -152,17 +162,69 @@ class Direction:
         )
 
     def seal(self, kind, data, aad):
+        if self.sent_closed:
+            raise ValueError("direction already closed")
+        if kind not in (DATA, CLOSE):
+            raise ValueError("unknown record type")
+        if len(data) > MAX_PLAINTEXT_LEN:
+            raise ValueError("plaintext exceeds protocol limit")
+        if len(aad) > MAX_AAD_LEN:
+            raise ValueError("AAD exceeds protocol limit")
+        if kind == CLOSE and data:
+            raise ValueError("closing record must be empty")
+        if kind == DATA and self.counter >= MAX_RECORDS - 1:
+            raise ValueError("last record number is reserved for close")
+        if kind == CLOSE and self.counter >= MAX_RECORDS:
+            raise ValueError("record limit exhausted")
+        next_bytes = self.sent_bytes + len(data) + len(aad)
+        if next_bytes > MAX_BYTES:
+            raise ValueError("session byte limit exhausted")
+
         aes, aes_nonce, xchacha, chacha_nonce = self._ciphers()
-        inner = aes.encrypt(aes_nonce, data + bytes([kind]), aad)
+        # Consume the nonce before encryption: a failure must never reuse it.
         self.counter += 1
-        return xchacha.encrypt(chacha_nonce, inner, aad)
+        inner = aes.encrypt(aes_nonce, data + bytes([kind]), aad)
+        record = xchacha.encrypt(chacha_nonce, inner, aad)
+        self.sent_bytes = next_bytes
+        if kind == CLOSE:
+            self.sent_closed = True
+        return record
 
     def open(self, record, aad):
+        if self.peer_closed:
+            raise ValueError("peer direction already closed")
+        if len(aad) > MAX_AAD_LEN:
+            raise ValueError("AAD exceeds protocol limit")
+        if not RECORD_OVERHEAD <= len(record) <= MAX_PLAINTEXT_LEN + RECORD_OVERHEAD:
+            raise ValueError("record length outside protocol limits")
+        if self.counter >= MAX_RECORDS:
+            raise ValueError("record limit exhausted")
+
         aes, aes_nonce, xchacha, chacha_nonce = self._ciphers()
         inner = xchacha.decrypt(chacha_nonce, record, aad)
         plain = aes.decrypt(aes_nonce, inner, aad)
+        if not plain:
+            raise ValueError("record has no type byte")
+        kind, data = plain[-1], plain[:-1]
+        if kind == DATA:
+            if self.counter >= MAX_RECORDS - 1:
+                raise ValueError("reserved closing record number used for data")
+        elif kind == CLOSE:
+            if data:
+                raise ValueError("closing record must be empty")
+        else:
+            raise ValueError("unknown record type")
+
+        next_bytes = self.received_bytes + len(data) + len(aad)
+        if next_bytes > MAX_BYTES:
+            raise ValueError("session byte limit exhausted")
+
+        # Commit state only after authentication and all semantic checks pass.
         self.counter += 1
-        return plain[-1], plain[:-1]
+        self.received_bytes = next_bytes
+        if kind == CLOSE:
+            self.peer_closed = True
+        return kind, data
 
 
 class Peer:

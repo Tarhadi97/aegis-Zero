@@ -1,67 +1,92 @@
 # aegis-Zero
 
-Pustaka Rust eksperimental untuk kanal terenkripsi hibrida tahan kuantum.
+An experimental Rust library for a hybrid post-quantum secure channel.
 
-> **Belum diaudit secara independen. Jangan dipakai untuk melindungi data sungguhan.**
+[Bahasa Indonesia](README.id.md)
 
-## Susunan keamanan
+> **Not independently audited and not certified. Do not use it to protect real
+> data.** For production, use TLS 1.3 with the hybrid group `X25519MLKEM768`.
 
-| Bagian | Yang dipakai |
+## What it uses
+
+| Part | Choice |
 |---|---|
-| Pertukaran kunci | X25519 + ML-KEM-1024 (FIPS 203), kunci sekali pakai di kedua sisi |
-| Autentikasi server | Ed25519 + ML-DSA-87 (FIPS 204), keduanya harus sah dan mencakup kunci baru klien |
-| Penurunan kunci | HKDF-SHA-512 atas seluruh jabat tangan, dengan konfirmasi kunci |
-| Enkripsi pesan | AES-256-GCM di dalam XChaCha20-Poly1305 |
-| Kunci | terpisah untuk tiap arah, dengan nomor urut sebagai nonce |
+| Key exchange | X25519 + ML-KEM-1024 (FIPS 203), one-time keys on both sides |
+| Server authentication | Ed25519 + ML-DSA-87 (FIPS 204); both must verify |
+| Client authentication | optional, same two algorithms, bound to the channel |
+| Key derivation | HKDF-SHA-512 over the whole handshake, with key confirmation |
+| Records | AES-256-GCM inside XChaCha20-Poly1305, keys per direction, counter nonces |
+| End of stream | authenticated closing record |
 
-## Cara pakai
+## Usage
 
 ```rust
 use aegis_zero::{server_handshake, ClientHandshake, IdentitySecretKey};
 
 fn main() -> Result<(), aegis_zero::AegisError> {
-    // Sekali saja: server membuat seed dan menyimpannya dengan aman.
+    // Once: create and safely store a seed. Clients get the public key.
     let seed = IdentitySecretKey::generate_seed()?;
-    let identity = IdentitySecretKey::from_seed(&seed);
-    // Klien harus memperoleh kunci publik ini lewat jalur tepercaya.
-    let server_public = identity.public_key();
+    let server_key = IdentitySecretKey::from_seed(&seed);
+    let server_public = server_key.public_key(); // hand out by a trusted route
 
-    // Setiap sambungan:
-    // 1. Klien mengirim client_hello.
+    // Every connection:
+    // 1. The client sends client_hello.
     let (pending, client_hello) = ClientHandshake::start()?;
-    // 2. Server menjawab dengan server_hello.
-    let (mut server, server_hello) = server_handshake(&identity, &client_hello, b"aplikasi-v1")?;
-    // 3. Klien memeriksa server.
-    let mut client = pending.finish(&server_public, &server_hello, b"aplikasi-v1")?;
+    // 2. The server answers with server_hello.
+    let (mut server, server_hello) = server_handshake(&server_key, &client_hello, b"app-v1")?;
+    // 3. The client checks the server.
+    let mut client = pending.finish(&server_public, &server_hello, b"app-v1")?;
 
-    let record = client.seal(b"halo", b"header")?;
-    assert_eq!(server.open(&record, b"header")?, b"halo");
+    let record = client.seal(b"hello", b"header")?;
+    let message = server.open(&record, b"header")?.expect("data");
+    assert_eq!(message.as_slice(), b"hello");
+
+    // Say "nothing is missing" before hanging up.
+    let goodbye = client.close(b"")?;
+    assert_eq!(server.open(&goodbye, b"")?, None);
     Ok(())
 }
 ```
 
-## Yang dilindungi
+To recognise clients, each client has its own key and sends
+`session.prove_client(&client_key)` as its first message; the server checks it
+with `session.verify_client(&client_public, &proof)`.
 
-- Penyadapan, termasuk "rekam sekarang, buka nanti" dengan komputer kuantum.
-- Server palsu (man-in-the-middle), **selama** klien mendapat kunci publik server
-  dari jalur tepercaya.
-- Pesan yang diubah, diulang, ditukar urutannya, atau dipantulkan balik.
-- Jawaban server lama yang direkam lalu diputar ulang.
-- Bocornya kunci identitas di kemudian hari tidak membuka rekaman lama.
+`examples/interop.rs` shows how to frame the messages over a byte stream.
 
-## Yang tidak dilindungi
+## Rules for the application
 
-- Klien tidak diautentikasi. Kalau membuat login sendiri, ikat ke sambungannya:
-  tanda tangani `Session::channel_binding()`.
-- Perangkat yang sudah disusupi.
-- Ukuran dan waktu pengiriman pesan tetap terlihat.
-- Pemblokiran atau banjir permintaan (DoS). Batasi laju `server_handshake`.
-- Penyerang yang membuang pesan-pesan terakhir tidak terdeteksi; kirim penanda
-  "selesai" dari aplikasi.
-- Penyimpanan seed kunci identitas adalah tanggung jawab aplikasi.
+* Get the other side's public key through a route you trust.
+* Send every record exactly once and in order. If sending fails, never seal the
+  data again on the same session: resend the same bytes or start over.
+* If several threads send on one session, hold one lock around both `seal` and
+  the write, so that records leave in the order they were sealed.
+* After any error from `open`, drop the connection.
+* If the connection ends while `peer_closed()` is false, data is missing.
+* Never duplicate a process that holds a session (`fork`, cloned machine).
+* Limit the rate and number of handshakes, and set network timeouts.
+* Handshakes need about 400 KiB of stack; very small thread stacks overflow.
 
-Pesan harus tiba utuh dan berurutan (misalnya lewat TCP).
+## Documents
 
-## Menjalankan tes
+* [Protocol and test vectors](docs/PROTOCOL.md)
+* [Threat model](docs/THREAT_MODEL.md): what is and is not protected
+* [Audit findings](docs/AUDIT.md) (in Indonesian)
+* [Certification evidence plan](docs/CERTIFICATION_EVIDENCE_PLAN.md)
+* [Security policy](SECURITY.md)
 
-    cargo test
+## Testing
+
+```sh
+cargo test                       # unit, attack and failure tests
+cargo build --example interop    # cross-check against OpenSSL:
+python3 -m venv .venv
+.venv/bin/pip install --require-hashes --only-binary=:all: -r interop/requirements.txt
+.venv/bin/python interop/interop.py target/debug/examples/interop
+```
+
+Fuzzing needs [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and a nightly
+toolchain: `cargo +nightly fuzz run record` (targets: `handshake`, `public_key`,
+`signature`, `record`).
+
+Licensed under [Apache-2.0](LICENSE).

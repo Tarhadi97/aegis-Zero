@@ -5,29 +5,53 @@
 //! * Key exchange: X25519 + ML-KEM-1024, with one-time keys on both sides.
 //! * Server authentication: Ed25519 + ML-DSA-87; both signatures must verify, and
 //!   they cover the client's fresh keys, so an old answer cannot be replayed.
+//! * Client authentication (optional): the same two signatures, bound to the channel.
 //! * Key derivation: HKDF-SHA-512 over the whole handshake, with key confirmation.
 //! * Records: AES-256-GCM inside XChaCha20-Poly1305, separate keys per direction
 //!   and counter nonces, so replayed or reordered records are rejected.
+//! * An authenticated closing record, so that a cut-off stream can be noticed.
 //!
-//! The client is **not** authenticated, and this code has **not** been
+//! The exact bytes are specified in `docs/PROTOCOL.md`. This code has **not** been
 //! independently audited.
+//!
+//! # Rules for the application
+//!
+//! * Get the server's public key through a route you trust.
+//! * Send every record exactly once and in order. If sending fails, never seal the
+//!   data again on the same session: resend the same bytes or start over.
+//! * If several threads send, hold one lock around both [`Session::seal`] and
+//!   the write, so that records leave in the order they were sealed.
+//! * After any error from [`Session::open`], drop the connection.
+//! * Never use one session in two copies of a process (`fork`, a cloned virtual
+//!   machine): both would encrypt with the same nonces.
+//! * Limit the rate of incoming handshakes; each one costs the server two signatures.
+//! * Handshakes need about 400 KiB of stack; very small thread stacks overflow.
 //!
 //! ```
 //! use aegis_zero::{server_handshake, ClientHandshake, IdentitySecretKey};
 //!
 //! # fn main() -> Result<(), aegis_zero::AegisError> {
 //! // Once: the server creates and safely stores a seed; clients get the public key.
-//! let seed = IdentitySecretKey::generate_seed()?;
-//! let identity = IdentitySecretKey::from_seed(&seed);
-//! let server_public = identity.public_key();
+//! // A client that must be recognised does the same with a key of its own.
+//! let server_key = IdentitySecretKey::from_seed(&*IdentitySecretKey::generate_seed()?);
+//! let client_key = IdentitySecretKey::from_seed(&*IdentitySecretKey::generate_seed()?);
 //!
 //! // Every connection:
 //! let (pending, client_hello) = ClientHandshake::start()?;
-//! let (mut server, server_hello) = server_handshake(&identity, &client_hello, b"app-v1")?;
-//! let mut client = pending.finish(&server_public, &server_hello, b"app-v1")?;
+//! let (mut server, server_hello) = server_handshake(&server_key, &client_hello, b"app-v1")?;
+//! let mut client = pending.finish(&server_key.public_key(), &server_hello, b"app-v1")?;
 //!
+//! // The client shows who it is, inside the encrypted channel.
+//! let record = client.seal(&client.prove_client(&client_key)?, b"")?;
+//! let proof = server.open(&record, b"")?.expect("not a closing record");
+//! server.verify_client(&client_key.public_key(), &proof)?;
+//!
+//! // Data, then a clean end.
 //! let record = client.seal(b"hello", b"header")?;
-//! assert_eq!(server.open(&record, b"header")?, b"hello");
+//! let message = server.open(&record, b"header")?.expect("data");
+//! assert_eq!(message.as_slice(), b"hello");
+//! let goodbye = client.close(b"")?;
+//! assert_eq!(server.open(&goodbye, b"")?, None);
 //! # Ok(())
 //! # }
 //! ```
@@ -46,7 +70,7 @@
 
 use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
 use chacha20poly1305::{
-    aead::{Aead, KeyInit, Payload},
+    aead::{AeadInOut, KeyInit},
     XChaCha20Poly1305, XNonce,
 };
 use ed25519_dalek::Signer as _;
@@ -54,7 +78,7 @@ use getrandom::SysRng;
 use hkdf::Hkdf;
 use ml_dsa::{signature::Keypair as _, EncodedVerifyingKey, MlDsa87};
 use ml_kem::{
-    kem::{Decapsulate, Encapsulate},
+    kem::Decapsulate,
     ml_kem_1024::{DecapsulationKey, EncapsulationKey},
     KeyExport,
 };
@@ -63,7 +87,11 @@ use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-const VERSION: u8 = 3;
+const VERSION: u8 = 5;
+
+// The last byte inside every record.
+const RECORD_DATA: u8 = 0;
+const RECORD_CLOSE: u8 = 1;
 
 const X25519_LEN: usize = 32;
 const MLKEM_PUBLIC_LEN: usize = 1568;
@@ -73,6 +101,7 @@ const ED25519_SIGNATURE_LEN: usize = 64;
 const MLDSA_PUBLIC_LEN: usize = 2592;
 const MLDSA_SIGNATURE_LEN: usize = 4627;
 const CONFIRMATION_LEN: usize = 32;
+const TAG_LEN: usize = 16;
 const SERVER_SHARE_LEN: usize = 1 + X25519_LEN + MLKEM_CIPHERTEXT_LEN;
 
 /// Length of [`IdentityPublicKey::to_bytes`].
@@ -85,16 +114,24 @@ pub const CLIENT_HELLO_LEN: usize = 1 + X25519_LEN + MLKEM_PUBLIC_LEN;
 pub const SERVER_HELLO_LEN: usize = SERVER_SHARE_LEN + SIGNATURE_LEN + CONFIRMATION_LEN;
 /// Largest plaintext accepted by [`Session::seal`].
 pub const MAX_PLAINTEXT_LEN: usize = 16 * 1024 * 1024;
-/// Records that may be sent in each direction before a new handshake is needed.
+/// Records per direction before a new handshake is needed. The last one is kept
+/// for [`Session::close`].
 pub const MAX_RECORDS: u64 = 1 << 24;
-/// Bytes that [`Session::seal`] adds to a plaintext (two authentication tags).
-pub const RECORD_OVERHEAD: usize = 32;
+/// Plaintext and `aad` bytes that one side may send before a new handshake is
+/// needed (256 GiB). Keeps the amount of data under one key small.
+pub const MAX_BYTES: u64 = 1 << 38;
+/// Bytes that [`Session::seal`] adds to a plaintext (a type byte and two
+/// authentication tags).
+pub const RECORD_OVERHEAD: usize = 1 + 2 * TAG_LEN;
 
 // Domain labels keep a value made for one purpose from being accepted for another.
 // They must not contain a zero byte (see `prefixed`).
-const DOMAIN_MESSAGE: &[u8] = b"AEGIS-ZERO v3 signed message";
-const DOMAIN_SERVER_HELLO: &[u8] = b"AEGIS-ZERO v3 server hello";
-const DOMAIN_KEY_SCHEDULE: &[u8] = b"AEGIS-ZERO v3 key schedule";
+// Signatures on messages may be stored for years, so their label has its own
+// version, separate from the protocol's.
+const DOMAIN_MESSAGE: &[u8] = b"AEGIS-ZERO signed message v1";
+const DOMAIN_SERVER_HELLO: &[u8] = b"AEGIS-ZERO v5 server hello";
+const DOMAIN_CLIENT_PROOF: &[u8] = b"AEGIS-ZERO v5 client proof";
+const DOMAIN_KEY_SCHEDULE: &[u8] = b"AEGIS-ZERO v5 key schedule";
 
 /// Everything that can go wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,8 +153,10 @@ pub enum AegisError {
     OperationFailed,
     /// The plaintext is longer than [`MAX_PLAINTEXT_LEN`].
     MessageTooLarge,
-    /// [`MAX_RECORDS`] were used; start a new handshake.
+    /// [`MAX_RECORDS`] or [`MAX_BYTES`] were used; start a new handshake.
     SessionExhausted,
+    /// This direction of the channel was already closed.
+    Closed,
 }
 
 impl core::fmt::Display for AegisError {
@@ -132,6 +171,7 @@ impl core::fmt::Display for AegisError {
             Self::OperationFailed => "cryptographic operation failed",
             Self::MessageTooLarge => "message too large",
             Self::SessionExhausted => "session used up",
+            Self::Closed => "channel closed",
         })
     }
 }
@@ -139,6 +179,8 @@ impl core::fmt::Display for AegisError {
 impl std::error::Error for AegisError {}
 
 fn random_bytes<const N: usize>() -> Result<Zeroizing<[u8; N]>, AegisError> {
+    #[cfg(test)]
+    tests::injected_fault()?;
     let mut bytes = Zeroizing::new([0u8; N]);
     getrandom::fill(bytes.as_mut_slice()).map_err(|_| AegisError::RandomnessUnavailable)?;
     Ok(bytes)
@@ -149,7 +191,8 @@ fn prefixed(domain: &[u8], message: &[u8]) -> Vec<u8> {
     [domain, &[0], message].concat()
 }
 
-/// A server's long-term signing key (Ed25519 and ML-DSA-87).
+/// A long-term signing key (Ed25519 and ML-DSA-87) that identifies a server or a
+/// client. Never use one key for both.
 ///
 /// It only signs. Leaking it later does not decrypt recorded traffic.
 pub struct IdentitySecretKey {
@@ -158,7 +201,8 @@ pub struct IdentitySecretKey {
 }
 
 impl IdentitySecretKey {
-    /// Creates a new 64-byte seed. Protect it like any private key.
+    /// Creates a new 64-byte seed. Protect it like any private key, and never
+    /// make one from a password or other guessable text.
     ///
     /// # Errors
     /// [`AegisError::RandomnessUnavailable`] if the system has no randomness.
@@ -180,7 +224,7 @@ impl IdentitySecretKey {
         }
     }
 
-    /// The public key. Clients must get it through a route they trust.
+    /// The public key. The other side must get it through a route it trusts.
     #[must_use]
     pub fn public_key(&self) -> IdentityPublicKey {
         IdentityPublicKey {
@@ -296,8 +340,9 @@ struct Direction {
 
 /// Each (key, counter) pair is used once, so the counter is a safe nonce.
 fn nonces(counter: u64) -> (AesNonce<aes_gcm::aead::consts::U12>, XNonce) {
-    let mut aes = [0u8; 12];
-    let mut chacha = [0u8; 24];
+    // All zeros, with the counter written at the end.
+    let mut aes = AesNonce::<aes_gcm::aead::consts::U12>::default();
+    let mut chacha = XNonce::default();
     aes.split_at_mut(4)
         .1
         .copy_from_slice(&counter.to_be_bytes());
@@ -305,69 +350,152 @@ fn nonces(counter: u64) -> (AesNonce<aes_gcm::aead::consts::U12>, XNonce) {
         .split_at_mut(16)
         .1
         .copy_from_slice(&counter.to_be_bytes());
-    (aes.into(), chacha.into())
+    (aes, chacha)
 }
 
 /// One end of an established channel.
 ///
-/// Records must arrive complete and in order, as they do over TCP. A dropped
-/// record breaks the channel. Cutting off the *last* records is not detected, so
-/// the application should send its own end-of-stream message.
+/// Records must arrive complete and in order, as they do over TCP; a missing or
+/// damaged record stops the channel at that point. Each direction ends with its
+/// own closing record ([`close`](Self::close)). If the transport ends while
+/// [`peer_closed`](Self::peer_closed) is still `false`, data may have been cut off.
 pub struct Session {
     send: Direction,
     receive: Direction,
     channel_binding: [u8; 32],
+    sent_bytes: u64,
+    sent_close: bool,
+    peer_closed: bool,
 }
 
 impl Session {
+    fn new(send: Direction, receive: Direction, channel_binding: [u8; 32]) -> Self {
+        Self {
+            send,
+            receive,
+            channel_binding,
+            sent_bytes: 0,
+            sent_close: false,
+            peer_closed: false,
+        }
+    }
+
     /// A value that is the same on both ends and unique to this channel.
     ///
-    /// When authenticating the client in the application, sign or MAC this value,
-    /// so that a login relayed from another channel is rejected.
+    /// An application with its own login method should tie the login to this
+    /// value, so that a login relayed from another channel is rejected.
     #[must_use]
     pub fn channel_binding(&self) -> [u8; 32] {
         self.channel_binding
     }
 
+    /// Shows the server who the client is, by signing this channel's
+    /// [`channel_binding`](Self::channel_binding). Send the result to the server
+    /// inside the channel, so that nobody else learns who the client is.
+    ///
+    /// # Errors
+    /// [`AegisError::OperationFailed`] if signing fails.
+    pub fn prove_client(&self, client: &IdentitySecretKey) -> Result<Vec<u8>, AegisError> {
+        client.sign_in_domain(DOMAIN_CLIENT_PROOF, &self.channel_binding)
+    }
+
+    /// Checks a proof made by [`Self::prove_client`] for this very channel. Until
+    /// this succeeds, the server must treat the client as anonymous.
+    ///
+    /// # Errors
+    /// [`AegisError::InvalidSignature`] for another key, another channel or a
+    /// damaged proof.
+    pub fn verify_client(
+        &self,
+        client: &IdentityPublicKey,
+        proof: &[u8],
+    ) -> Result<(), AegisError> {
+        client.verify_in_domain(DOMAIN_CLIENT_PROOF, &self.channel_binding, proof)
+    }
+
     /// Encrypts and authenticates one record. `aad` is authenticated but not encrypted.
     ///
     /// # Errors
-    /// [`AegisError::MessageTooLarge`], [`AegisError::SessionExhausted`] or
-    /// [`AegisError::OperationFailed`].
+    /// [`AegisError::MessageTooLarge`], [`AegisError::Closed`],
+    /// [`AegisError::SessionExhausted`] or [`AegisError::OperationFailed`].
     pub fn seal(&mut self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         if plaintext.len() > MAX_PLAINTEXT_LEN {
             return Err(AegisError::MessageTooLarge);
         }
+        let sent_bytes = self
+            .sent_bytes
+            .saturating_add(plaintext.len() as u64)
+            .saturating_add(aad.len() as u64);
+        if sent_bytes > MAX_BYTES {
+            return Err(AegisError::SessionExhausted);
+        }
+        // The final record number is left for `close`.
+        let record = self.seal_record(RECORD_DATA, plaintext, aad, MAX_RECORDS - 1)?;
+        self.sent_bytes = sent_bytes;
+        Ok(record)
+    }
+
+    /// Makes the closing record, the last thing this side sends. It tells the
+    /// peer that nothing is missing. The other direction stays open.
+    ///
+    /// # Errors
+    /// [`AegisError::Closed`], [`AegisError::SessionExhausted`] or
+    /// [`AegisError::OperationFailed`].
+    pub fn close(&mut self, aad: &[u8]) -> Result<Vec<u8>, AegisError> {
+        let record = self.seal_record(RECORD_CLOSE, &[], aad, MAX_RECORDS)?;
+        self.sent_close = true;
+        Ok(record)
+    }
+
+    fn seal_record(
+        &mut self,
+        kind: u8,
+        plaintext: &[u8],
+        aad: &[u8],
+        limit: u64,
+    ) -> Result<Vec<u8>, AegisError> {
+        if self.sent_close {
+            return Err(AegisError::Closed);
+        }
         let counter = self.send.next;
-        if counter >= MAX_RECORDS {
+        if counter >= limit {
             return Err(AegisError::SessionExhausted);
         }
         // Use up the number first: no failure below may ever lead to a reused nonce.
         self.send.next = counter + 1;
 
         let (aes_nonce, chacha_nonce) = nonces(counter);
-        let inner = Aes256Gcm::new((&self.send.aes_key).into())
-            .encrypt(
-                &aes_nonce,
-                Payload {
-                    msg: plaintext,
-                    aad,
-                },
-            )
+        // Holds the plaintext until encrypted, so it is wiped if anything fails.
+        let mut record = Zeroizing::new(Vec::with_capacity(plaintext.len() + RECORD_OVERHEAD));
+        record.extend_from_slice(plaintext);
+        record.push(kind);
+        Aes256Gcm::new((&self.send.aes_key).into())
+            .encrypt_in_place(&aes_nonce, aad, &mut *record)
             .map_err(|_| AegisError::OperationFailed)?;
         XChaCha20Poly1305::new((&self.send.chacha_key).into())
-            .encrypt(&chacha_nonce, Payload { msg: &inner, aad })
-            .map_err(|_| AegisError::OperationFailed)
+            .encrypt_in_place(&chacha_nonce, aad, &mut *record)
+            .map_err(|_| AegisError::OperationFailed)?;
+        Ok(core::mem::take(&mut *record))
     }
 
     /// Verifies and decrypts the next record from the peer.
     ///
-    /// A rejected record does not advance the counter.
+    /// Returns `Ok(None)` for the peer's closing record: everything it sent has
+    /// arrived. The plaintext is erased from memory when dropped. A rejected
+    /// record does not advance the counter.
     ///
     /// # Errors
+    /// [`AegisError::Closed`] after the closing record,
     /// [`AegisError::InvalidInputLength`], [`AegisError::SessionExhausted`] or
     /// [`AegisError::IntegrityViolation`].
-    pub fn open(&mut self, record: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
+    pub fn open(
+        &mut self,
+        record: &[u8],
+        aad: &[u8],
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, AegisError> {
+        if self.peer_closed {
+            return Err(AegisError::Closed);
+        }
         if !(RECORD_OVERHEAD..=MAX_PLAINTEXT_LEN + RECORD_OVERHEAD).contains(&record.len()) {
             return Err(AegisError::InvalidInputLength);
         }
@@ -377,15 +505,29 @@ impl Session {
         }
 
         let (aes_nonce, chacha_nonce) = nonces(counter);
-        let inner = XChaCha20Poly1305::new((&self.receive.chacha_key).into())
-            .decrypt(&chacha_nonce, Payload { msg: record, aad })
+        let mut buffer = Zeroizing::new(record.to_vec());
+        XChaCha20Poly1305::new((&self.receive.chacha_key).into())
+            .decrypt_in_place(&chacha_nonce, aad, &mut *buffer)
             .map_err(|_| AegisError::IntegrityViolation)?;
-        let plaintext = Aes256Gcm::new((&self.receive.aes_key).into())
-            .decrypt(&aes_nonce, Payload { msg: &inner, aad })
+        Aes256Gcm::new((&self.receive.aes_key).into())
+            .decrypt_in_place(&aes_nonce, aad, &mut *buffer)
             .map_err(|_| AegisError::IntegrityViolation)?;
+        let message = match buffer.pop() {
+            Some(RECORD_DATA) => Some(buffer),
+            Some(RECORD_CLOSE) if buffer.is_empty() => None,
+            _ => return Err(AegisError::IntegrityViolation),
+        };
 
         self.receive.next = counter + 1;
-        Ok(plaintext)
+        self.peer_closed = message.is_none();
+        Ok(message)
+    }
+
+    /// Whether the peer's closing record has arrived. If the transport ends while
+    /// this is `false`, treat what was received as incomplete.
+    #[must_use]
+    pub fn peer_closed(&self) -> bool {
+        self.peer_closed
     }
 }
 
@@ -420,9 +562,10 @@ fn key_schedule(
             .map_err(|_| AegisError::OperationFailed)
     };
     let direction = |aes_label: &[u8], chacha_label: &[u8]| {
+        // Both keys are filled from the handshake secret right below.
         let mut direction = Direction {
-            aes_key: [0; 32],
-            chacha_key: [0; 32],
+            aes_key: <[u8; 32]>::default(),
+            chacha_key: <[u8; 32]>::default(),
             next: 0,
         };
         expand(aes_label, &mut direction.aes_key)?;
@@ -532,27 +675,24 @@ impl ClientHandshake {
         if !bool::from(schedule.confirmation.as_slice().ct_eq(confirmation)) {
             return Err(AegisError::IntegrityViolation);
         }
-        Ok(Session {
-            send: schedule.client_to_server,
-            receive: schedule.server_to_client,
-            channel_binding: schedule.channel_binding,
-        })
+        Ok(Session::new(
+            schedule.client_to_server,
+            schedule.server_to_client,
+            schedule.channel_binding,
+        ))
     }
 }
 
 /// Answers a client's first message with the server's channel and the signed reply
 /// to send back. The server keeps no other handshake state.
 ///
-/// The client is **not** authenticated, and is only known to hold the keys once
-/// its first record opens. Each call costs a key exchange and two signatures, so
-/// rate-limit it on an open network.
+/// This call does not authenticate the client; see [`Session::verify_client`].
+/// The client is only known to hold the keys once its first record opens. Each
+/// call costs a key exchange and two signatures, so rate-limit it on an open
+/// network.
 ///
 /// # Errors
 /// [`AegisError`] for malformed input or a failed operation.
-///
-/// # Panics
-/// Panics if the operating system cannot supply randomness during ML-KEM
-/// encapsulation.
 pub fn server_handshake(
     identity: &IdentitySecretKey,
     client_hello: &[u8],
@@ -572,7 +712,11 @@ pub fn server_handshake(
     if !classical_shared.was_contributory() {
         return Err(AegisError::InvalidPublicKey);
     }
-    let (ciphertext, quantum_shared) = quantum_public.encapsulate();
+    // FIPS 203 ML-KEM.Encaps: draw 32 random bytes, then derive the result from
+    // them. The library's `encapsulate()` does the same, but panics when the
+    // system has no randomness.
+    let entropy = random_bytes::<32>()?;
+    let (ciphertext, quantum_shared) = quantum_public.encapsulate_deterministic((&*entropy).into());
     let quantum_shared = Zeroizing::new(quantum_shared);
 
     let mut hello = Vec::with_capacity(SERVER_HELLO_LEN);
@@ -592,18 +736,45 @@ pub fn server_handshake(
     hello.extend_from_slice(&signature);
     hello.extend_from_slice(&schedule.confirmation);
 
-    let session = Session {
-        send: schedule.server_to_client,
-        receive: schedule.client_to_server,
-        channel_binding: schedule.channel_binding,
-    };
+    let session = Session::new(
+        schedule.server_to_client,
+        schedule.client_to_server,
+        schedule.channel_binding,
+    );
     Ok((session, hello))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
+    thread_local! {
+        /// Random draws that still succeed before the system "fails".
+        static DRAWS_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// Called by `random_bytes` in test builds only.
+    pub(super) fn injected_fault() -> Result<(), AegisError> {
+        DRAWS_LEFT.with(|left| match left.get() {
+            Some(0) => Err(AegisError::RandomnessUnavailable),
+            Some(draws) => {
+                left.set(Some(draws - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        })
+    }
+
+    /// Runs `action` while only `draws` more random draws succeed.
+    fn with_randomness_for<T>(draws: u32, action: impl FnOnce() -> T) -> T {
+        DRAWS_LEFT.with(|left| left.set(Some(draws)));
+        let result = action();
+        DRAWS_LEFT.with(|left| left.set(None));
+        result
+    }
+
+    /// Returns (client, server) after a real handshake.
     fn channel() -> (Session, Session) {
         let identity = IdentitySecretKey::from_seed(&[7; 64]);
         let (pending, hello) = ClientHandshake::start().expect("start");
@@ -612,6 +783,21 @@ mod tests {
             .finish(&identity.public_key(), &reply, b"ctx")
             .expect("client");
         (client, server)
+    }
+
+    /// The key schedule for fixed inputs, so that its results can be pinned.
+    fn fixed_schedule() -> Schedule {
+        let transcript =
+            transcript_hash(&[b"context", b"identity", b"client hello", b"server share"]);
+        key_schedule(&[1; 32], &[2; 32], &transcript).expect("schedule")
+    }
+
+    /// Bytes from their hexadecimal form.
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hexadecimal"))
+            .collect()
     }
 
     #[test]
@@ -637,37 +823,208 @@ mod tests {
     #[test]
     fn record_limit_ends_the_session() {
         let (mut client, mut server) = channel();
-        client.send.next = MAX_RECORDS - 1;
-        server.receive.next = MAX_RECORDS - 1;
+        client.send.next = MAX_RECORDS - 2;
+        server.receive.next = MAX_RECORDS - 2;
 
-        let record = client.seal(b"last", b"").expect("last record");
-        assert_eq!(server.open(&record, b"").expect("open"), b"last");
+        let record = client.seal(b"last data", b"").expect("last data record");
+        assert!(server.open(&record, b"").expect("open").is_some());
+        // The final number is reserved for closing.
+        assert_eq!(client.seal(b"over", b""), Err(AegisError::SessionExhausted));
+        let goodbye = client.close(b"").expect("reserved for this");
+        assert_eq!(client.close(b""), Err(AegisError::Closed));
+        assert_eq!(server.open(&goodbye, b""), Ok(None));
+
+        // The same limits hold even without the "closed" flags.
+        client.sent_close = false;
+        server.peer_closed = false;
+        assert_eq!(client.close(b""), Err(AegisError::SessionExhausted));
         assert_eq!(
-            client.seal(b"over", b"").err(),
-            Some(AegisError::SessionExhausted)
+            server.open(&goodbye, b""),
+            Err(AegisError::SessionExhausted)
         );
-        assert_eq!(
-            server.open(&record, b"").err(),
-            Some(AegisError::SessionExhausted)
-        );
+    }
+
+    #[test]
+    fn byte_limit_ends_the_session() {
+        let (mut client, mut server) = channel();
+        client.sent_bytes = MAX_BYTES - 10;
+
+        let record = client.seal(b"12345", b"abcde").expect("exactly the limit");
+        assert_eq!(client.sent_bytes, MAX_BYTES);
+        assert_eq!(client.seal(b"x", b""), Err(AegisError::SessionExhausted));
+        assert_eq!(client.seal(b"", b"x"), Err(AegisError::SessionExhausted));
+        assert_eq!(client.send.next, 1, "refused data must not use a number");
+
+        // Closing and receiving stay possible.
+        let goodbye = client.close(b"header").expect("close");
+        assert!(server.open(&record, b"abcde").expect("open").is_some());
+        assert_eq!(server.open(&goodbye, b"header"), Ok(None));
+    }
+
+    #[test]
+    fn unexpected_record_types_are_rejected() {
+        // A peer that holds the keys but does not follow the protocol.
+        for (kind, data) in [(2, &b""[..]), (0xff, b"x"), (RECORD_CLOSE, b"x")] {
+            let (mut client, mut server) = channel();
+            let record = client
+                .seal_record(kind, data, b"", MAX_RECORDS)
+                .expect("seal");
+            assert_eq!(
+                server.open(&record, b""),
+                Err(AegisError::IntegrityViolation)
+            );
+            assert!(!server.peer_closed());
+            assert_eq!(server.receive.next, 0);
+        }
     }
 
     #[test]
     fn signature_domains_are_separate() {
         let identity = IdentitySecretKey::from_seed(&[7; 64]);
         let public = identity.public_key();
-        let as_message = identity.sign(b"same bytes").expect("sign");
-        let as_hello = identity
-            .sign_in_domain(DOMAIN_SERVER_HELLO, b"same bytes")
-            .expect("sign");
+        let domains = [DOMAIN_MESSAGE, DOMAIN_SERVER_HELLO, DOMAIN_CLIENT_PROOF];
 
-        assert_eq!(
-            public.verify_in_domain(DOMAIN_SERVER_HELLO, b"same bytes", &as_message),
-            Err(AegisError::InvalidSignature)
+        for signed_in in domains {
+            let signature = identity
+                .sign_in_domain(signed_in, b"same bytes")
+                .expect("sign");
+            for checked_in in domains {
+                let result = public.verify_in_domain(checked_in, b"same bytes", &signature);
+                assert_eq!(result.is_ok(), signed_in == checked_in);
+            }
+        }
+    }
+
+    // The expected values in the next four tests come from a separate
+    // implementation: `python interop/interop.py --vectors` (hashlib and OpenSSL).
+
+    #[test]
+    fn key_schedule_matches_test_vectors() {
+        let schedule = fixed_schedule();
+        for (value, expected) in [
+            (
+                schedule.confirmation,
+                "693790f0457b9818bd317e3ef5fd423ea03bf82473bbbb6a8f0c8a74649f4682",
+            ),
+            (
+                schedule.channel_binding,
+                "a73d1e3ae732c046a6fa6f855d6169c141a747e42d0ce900060eb22d02bdd9cf",
+            ),
+            (
+                schedule.client_to_server.aes_key,
+                "003116ad73fd2444364e257a2aa129bc8e37a1f29891b1ce1836e3e88a3db729",
+            ),
+            (
+                schedule.client_to_server.chacha_key,
+                "93f7482a5792e91a746ab0b277e584683649b65f7261d19d45b9babd773d7f78",
+            ),
+            (
+                schedule.server_to_client.aes_key,
+                "83679b449b336c801ba961071c4924e4acdaaf80518d83690deba453d53140e9",
+            ),
+            (
+                schedule.server_to_client.chacha_key,
+                "dc858175f87642d50cf2d725a60c10d10d456f9d7a8241227ac03885af4aa36c",
+            ),
+        ] {
+            assert_eq!(value.as_slice(), unhex(expected));
+        }
+    }
+
+    #[test]
+    fn records_match_test_vectors() {
+        let client = fixed_schedule();
+        let server = fixed_schedule();
+        let mut client = Session::new(
+            client.client_to_server,
+            client.server_to_client,
+            client.channel_binding,
         );
-        assert_eq!(
-            public.verify(b"same bytes", &as_hello),
-            Err(AegisError::InvalidSignature)
+        let mut server = Session::new(
+            server.server_to_client,
+            server.client_to_server,
+            server.channel_binding,
         );
+        let data = unhex(concat!(
+            "d8b961b0890c13d946a361bca80762ac3fb1a57dc6b571ceb65dc34924c977d6",
+            "4f57c3dbfc0bddea4a3cd5",
+        ));
+        let goodbye = unhex("8a33c00b06e51c5eb7856b76d7222f775da65f6e60b8c5cd4ea8c157c5860e9ab2");
+
+        assert_eq!(client.seal(b"AEGIS-ZERO", b"header"), Ok(data.clone()));
+        assert_eq!(client.close(b"header"), Ok(goodbye.clone()));
+        let message = server.open(&data, b"header").expect("open").expect("data");
+        assert_eq!(message.as_slice(), b"AEGIS-ZERO");
+        assert_eq!(server.open(&goodbye, b"header"), Ok(None));
+    }
+
+    #[test]
+    fn identity_keys_match_test_vectors() {
+        // Also catches a dependency upgrade that would change stored identities.
+        let seed: [u8; 64] = core::array::from_fn(|i| u8::try_from(i).expect("small"));
+        let public = IdentitySecretKey::from_seed(&seed).public_key().to_bytes();
+        let expected = unhex(concat!(
+            "6419c8386d78fb989e9b198b1bc97bb4e328f330ac5423d3af1ba3ecd52a32d2",
+            "41dfda6f68d35e0cbb685363e3b4a156fc41be63fe86d242d9030adeb4c41f5f",
+        ));
+        assert_eq!(Sha512::digest(&public).as_slice(), expected);
+    }
+
+    #[test]
+    fn the_ed25519_half_signs_the_domain_and_the_message() {
+        // Ed25519 is deterministic, so this half can be pinned exactly.
+        let seed: [u8; 64] = core::array::from_fn(|i| u8::try_from(i).expect("small"));
+        let signature = IdentitySecretKey::from_seed(&seed)
+            .sign(b"AEGIS-ZERO")
+            .expect("sign");
+        let expected = unhex(concat!(
+            "a8140fa9458194fa0663bc5a7efbe7875b1c8f5911cab1951f02a8ee1f87021d",
+            "ce466d9094199af21b4261890d60cdf49968f4cb6a0a3c2608e5353f0d54670c",
+        ));
+        assert_eq!(&signature[..64], expected);
+    }
+
+    #[test]
+    fn losing_randomness_is_an_error_not_a_panic() {
+        let identity = IdentitySecretKey::from_seed(&[7; 64]);
+        let (_, hello) = ClientHandshake::start().expect("start");
+
+        let seed = with_randomness_for(0, || IdentitySecretKey::generate_seed().err());
+        assert_eq!(seed, Some(AegisError::RandomnessUnavailable));
+        // Client: X25519 and ML-KEM keys. Server: X25519 key and encapsulation.
+        for draws in 0..2 {
+            let client = with_randomness_for(draws, || ClientHandshake::start().err());
+            assert_eq!(client, Some(AegisError::RandomnessUnavailable));
+            let server =
+                with_randomness_for(draws, || server_handshake(&identity, &hello, b"ctx").err());
+            assert_eq!(server, Some(AegisError::RandomnessUnavailable));
+        }
+        assert!(with_randomness_for(2, || {
+            server_handshake(&identity, &hello, b"ctx").is_ok()
+        }));
+    }
+
+    #[test]
+    fn a_dishonest_server_is_still_held_to_the_rules() {
+        // A server with a valid identity key signs whatever it likes. The client
+        // must still refuse values that would weaken or break the channel.
+        let identity = IdentitySecretKey::from_seed(&[7; 64]);
+        let public = identity.public_key();
+        let answer = |x25519: [u8; 32]| {
+            let (pending, hello) = ClientHandshake::start().expect("start");
+            let mut reply = vec![VERSION];
+            reply.extend_from_slice(&x25519);
+            // ML-KEM decapsulation accepts any bytes (implicit rejection).
+            reply.extend_from_slice(&[0x5a; MLKEM_CIPHERTEXT_LEN]);
+            let transcript = transcript_hash(&[b"ctx", &public.to_bytes(), &hello, &reply]);
+            let signature = identity.sign_in_domain(DOMAIN_SERVER_HELLO, &transcript);
+            reply.extend(signature.expect("sign"));
+            reply.extend_from_slice(&[0; CONFIRMATION_LEN]);
+            pending.finish(&public, &reply, b"ctx").err()
+        };
+        // A point of small order would make the X25519 half worthless.
+        assert_eq!(answer([0; 32]), Some(AegisError::InvalidPublicKey));
+        // Acceptable values, but no proof of holding the matching keys.
+        assert_eq!(answer([9; 32]), Some(AegisError::IntegrityViolation));
     }
 }

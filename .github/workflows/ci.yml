@@ -39,6 +39,57 @@ jobs:
       - name: Tests (release profile)
         run: cargo test --locked --release
 
+      - name: Documentation builds without warnings
+        run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Fuzz targets compile and pass the lints
+        run: |
+          cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
+
+  msrv:
+    name: Oldest supported Rust (1.89)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.89
+        run: rustup toolchain install 1.89 --profile minimal
+
+      - name: Tests
+        run: cargo +1.89 test --locked
+
+  interop:
+    name: Cross-check with OpenSSL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Install the second implementation's library
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --only-binary=:all: -r interop/requirements.txt
+
+      - name: Handshake, records and signatures in both roles
+        run: |
+          cargo build --locked --example interop
+          "$RUNNER_TEMP/venv/bin/python" interop/interop.py target/debug/examples/interop
+
   platforms:
     name: Tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

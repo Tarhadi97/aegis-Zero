@@ -1,6 +1,9 @@
 //! # aegis-Zero
 //!
-//! Experimental hybrid post-quantum secure channel.
+//! Experimental hybrid post-quantum secure channel, with encryption for stored
+//! data ([`vault`]) and a signed audit log ([`ledger`]).
+//!
+//! The channel:
 //!
 //! * Key exchange: X25519 + ML-KEM-1024, with one-time keys on both sides.
 //! * Server authentication: Ed25519 + ML-DSA-87; both signatures must verify, and
@@ -428,17 +431,14 @@ pub struct Session {
     owner: u32,
 }
 
-/// The running process, to notice a `fork`.
-#[cfg(any(unix, windows))]
+/// The running process, to notice a `fork`. Only Unix and Windows are asked:
+/// other targets, such as WebAssembly, cannot fork, and asking them panics.
 fn process_id() -> u32 {
-    std::process::id()
-}
-
-/// Other targets, such as WebAssembly, cannot fork, and asking them for a
-/// process ID panics.
-#[cfg(not(any(unix, windows)))]
-fn process_id() -> u32 {
-    0
+    if cfg!(any(unix, windows)) {
+        std::process::id()
+    } else {
+        0
+    }
 }
 
 fn owned_here(owner: u32) -> Result<(), AegisError> {

@@ -31,6 +31,13 @@ Lihat contoh kode di [README.md](README.md#usage).
 4. Untuk mengenali klien: klien mengirim `prove_client`, server memeriksa dengan
    `verify_client`.
 
+## Data tersimpan dan catatan audit
+
+Untuk saldo, aset, dan biodata yang disimpan: `vault` mengenkripsi dengan satu
+kunci per nasabah dan mengikat setiap nilai ke tempatnya; `ledger` membuat catatan
+audit bertanda tangan yang ketahuan kalau diubah. Belum ditinjau ahli; baca
+[docs/VAULT.md](docs/VAULT.md) sebelum memakainya.
+
 ## Aturan untuk aplikasi
 
 * Kunci publik lawan harus diperoleh dari jalur yang Anda percaya.

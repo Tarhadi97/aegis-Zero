@@ -2,7 +2,7 @@
 
 use aegis_zero::ledger::{self, Ledger, CHECKPOINT_LEN, MAX_EVENT_LEN, MAX_LOG_NAME_LEN};
 use aegis_zero::vault::{
-    Keyring, Place, SubjectKey, MAX_NAME_LEN, SEALED_OVERHEAD, WRAPPED_KEY_LEN,
+    master_key_id, Keyring, Place, SubjectKey, MAX_NAME_LEN, SEALED_OVERHEAD, WRAPPED_KEY_LEN,
 };
 use aegis_zero::{AegisError, IdentitySecretKey, MAX_PLAINTEXT_LEN};
 
@@ -137,9 +137,13 @@ fn the_master_key_can_be_replaced() {
 
     let mut both = Keyring::new(2, &new);
     both.add_old_key(1, &old).expect("old key");
-    assert!(both.needs_rewrap(&wrapped));
+    assert_eq!(master_key_id(&wrapped), Ok(1));
     let rewrapped = both.rewrap_subject(SUBJECT, &wrapped).expect("rewrap");
-    assert!(!both.needs_rewrap(&rewrapped));
+    assert_eq!(master_key_id(&rewrapped), Ok(2));
+    assert_eq!(
+        master_key_id(&wrapped[1..]),
+        Err(AegisError::InvalidInputLength)
+    );
 
     // Once everything is rewrapped, the old key can be destroyed.
     let only_new = Keyring::new(2, &new);
@@ -516,4 +520,13 @@ fn the_log_has_limits() {
         Err(AegisError::MessageTooLarge)
     );
     assert_eq!(log.len(), 1);
+}
+
+#[test]
+fn published_sizes_do_not_change() {
+    // Stored data depends on these; changing one needs a new format number.
+    assert_eq!((SEALED_OVERHEAD, WRAPPED_KEY_LEN), (65, 101));
+    assert_eq!(CHECKPOINT_LEN, 4_763);
+    assert_eq!((MAX_NAME_LEN, MAX_LOG_NAME_LEN), (1_024, 1_024));
+    assert_eq!(MAX_EVENT_LEN, 65_536);
 }

@@ -162,13 +162,6 @@ impl Keyring {
         self.wrap(subject, &open.key)
     }
 
-    /// Whether `wrapped` names an older master key. This only reads the label;
-    /// [`open_subject`](Self::open_subject) is what checks it.
-    #[must_use]
-    pub fn needs_rewrap(&self, wrapped: &[u8]) -> bool {
-        Wrapped::parse(wrapped).is_ok_and(|parts| parts.id != self.current)
-    }
-
     fn find(&self, id: u32) -> Option<&[u8; KEY_LEN]> {
         self.keys
             .iter()
@@ -243,6 +236,16 @@ impl SubjectKey {
             &place.version.to_be_bytes(),
         ]))
     }
+}
+
+/// The id of the master key that `wrapped` says it was made with, to find out
+/// what still needs [`Keyring::rewrap_subject`] before an old key is destroyed.
+/// This only reads the label; [`Keyring::open_subject`] is what checks it.
+///
+/// # Errors
+/// [`AegisError::InvalidInputLength`] or [`AegisError::UnsupportedVersion`].
+pub fn master_key_id(wrapped: &[u8]) -> Result<u32, AegisError> {
+    Wrapped::parse(wrapped).map(|parts| parts.id)
 }
 
 struct Wrapped<'a> {

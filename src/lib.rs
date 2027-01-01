@@ -157,6 +157,8 @@ pub enum AegisError {
     SessionExhausted,
     /// This direction of the channel was already closed.
     Closed,
+    /// The session was created in another process and must not be reused after fork.
+    SessionInvalidatedByFork,
 }
 
 impl core::fmt::Display for AegisError {
@@ -172,6 +174,7 @@ impl core::fmt::Display for AegisError {
             Self::MessageTooLarge => "message too large",
             Self::SessionExhausted => "session used up",
             Self::Closed => "channel closed",
+            Self::SessionInvalidatedByFork => "session invalidated after process fork",
         })
     }
 }
@@ -359,7 +362,9 @@ fn nonces(counter: u64) -> (AesNonce<aes_gcm::aead::consts::U12>, XNonce) {
 /// damaged record stops the channel at that point. Each direction ends with its
 /// own closing record ([`close`](Self::close)). If the transport ends while
 /// [`peer_closed`](Self::peer_closed) is still `false`, data may have been cut off.
+#[must_use = "a session must be retained and used by exactly one process"]
 pub struct Session {
+    guard: SessionGuard,
     send: Direction,
     receive: Direction,
     channel_binding: [u8; 32],
@@ -368,9 +373,26 @@ pub struct Session {
     peer_closed: bool,
 }
 
+/// Process identity captured when a session is created. A forked child has a
+/// different PID and must never continue using the inherited nonce state.
+struct SessionGuard {
+    pid: u32,
+}
+
+impl SessionGuard {
+    fn check(&self) -> Result<(), AegisError> {
+        if std::process::id() == self.pid {
+            Ok(())
+        } else {
+            Err(AegisError::SessionInvalidatedByFork)
+        }
+    }
+}
+
 impl Session {
     fn new(send: Direction, receive: Direction, channel_binding: [u8; 32]) -> Self {
         Self {
+            guard: SessionGuard { pid: std::process::id() },
             send,
             receive,
             channel_binding,
@@ -419,6 +441,7 @@ impl Session {
     /// [`AegisError::MessageTooLarge`], [`AegisError::Closed`],
     /// [`AegisError::SessionExhausted`] or [`AegisError::OperationFailed`].
     pub fn seal(&mut self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
+        self.guard.check()?;
         if plaintext.len() > MAX_PLAINTEXT_LEN {
             return Err(AegisError::MessageTooLarge);
         }
@@ -493,6 +516,7 @@ impl Session {
         record: &[u8],
         aad: &[u8],
     ) -> Result<Option<Zeroizing<Vec<u8>>>, AegisError> {
+        self.guard.check()?;
         if self.peer_closed {
             return Err(AegisError::Closed);
         }
@@ -798,6 +822,17 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hexadecimal"))
             .collect()
+    }
+
+    #[test]
+    fn forked_session_is_rejected_for_seal_and_open() {
+        let (mut sender, mut receiver) = channel();
+        // Simulate the PID change observed by a child after fork. This tests the
+        // guard deterministically without invoking unsafe libc::fork in this crate.
+        sender.guard.pid = sender.guard.pid.wrapping_add(1);
+        receiver.guard.pid = receiver.guard.pid.wrapping_add(1);
+        assert_eq!(sender.seal(b"must not encrypt", b""), Err(AegisError::SessionInvalidatedByFork));
+        assert_eq!(receiver.open(&[], b""), Err(AegisError::SessionInvalidatedByFork));
     }
 
     #[test]

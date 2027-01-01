@@ -64,7 +64,7 @@ with `session.verify_client(&client_public, &proof)`.
 * After any error from `open`, drop the connection.
 * If the connection ends while `peer_closed()` is false, data is missing.
 * **JANGAN fork proses yang memegang sesi** atau menggandakan VM yang memegang sesi. `seal`/`open` menolak sesi jika PID proses berubah, tetapi snapshot/clone VM yang mempertahankan PID tidak dapat dideteksi.
-* Limit the rate and number of handshakes, and set network timeouts.
+* Limit the rate and number of handshakes before calling `server_handshake`, and set network timeouts. The library does not yet implement an admission limiter.
 * Handshakes need about 400 KiB of stack; very small thread stacks overflow.
 
 ## Documents

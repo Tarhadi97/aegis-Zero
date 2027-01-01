@@ -856,9 +856,9 @@ mod tests {
         assert_eq!(client.send.next, 1, "refused data must not use a number");
 
         // Closing and receiving stay possible.
-        let goodbye = client.close(b"header").expect("close");
+        let goodbye = client.close(b"").expect("close");
         assert!(server.open(&record, b"abcde").expect("open").is_some());
-        assert_eq!(server.open(&goodbye, b"header"), Ok(None));
+        assert_eq!(server.open(&goodbye, b""), Ok(None));
     }
 
     #[test]
@@ -1027,4 +1027,56 @@ mod tests {
         // Acceptable values, but no proof of holding the matching keys.
         assert_eq!(answer([9; 32]), Some(AegisError::IntegrityViolation));
     }
+    #[test]
+    fn receive_byte_budget_is_enforced_without_advancing_state() {
+        let (mut client, mut server) = channel();
+        let record = client.seal(b"x", b"").expect("seal");
+        server.received_bytes = MAX_BYTES;
+        let counter = server.receive.next;
+        assert_eq!(server.open(&record, b""), Err(AegisError::SessionExhausted));
+        assert_eq!(server.receive.next, counter);
+        assert_eq!(server.received_bytes, MAX_BYTES);
+    }
+
+    #[test]
+    fn aad_limit_is_enforced_for_send_receive_and_close() {
+        let (mut client, mut server) = channel();
+        let oversized = vec![0u8; MAX_AAD_LEN + 1];
+        assert_eq!(client.seal(b"x", &oversized), Err(AegisError::InvalidInputLength));
+        assert_eq!(client.close(&oversized), Err(AegisError::InvalidInputLength));
+        let record = client.seal(b"x", b"").expect("seal");
+        assert_eq!(server.open(&record, &oversized), Err(AegisError::InvalidInputLength));
+        assert_eq!(client.send.next, 1);
+        assert_eq!(server.receive.next, 0);
+    }
+
+    #[test]
+    fn final_record_number_is_reserved_for_close() {
+        let (mut client, mut server) = channel();
+        client.send.next = MAX_RECORDS - 1;
+        server.receive.next = MAX_RECORDS - 1;
+        let data = client.seal_record(RECORD_DATA, b"x", b"", MAX_RECORDS)
+            .expect("construct non-conforming peer record");
+        assert_eq!(server.open(&data, b""), Err(AegisError::IntegrityViolation));
+        assert_eq!(server.receive.next, MAX_RECORDS - 1);
+
+        let (mut client, mut server) = channel();
+        client.send.next = MAX_RECORDS - 1;
+        server.receive.next = MAX_RECORDS - 1;
+        let close = client.close(b"").expect("final close");
+        assert_eq!(server.open(&close, b""), Ok(None));
+        assert_eq!(server.receive.next, MAX_RECORDS);
+    }
+
+    #[test]
+    fn close_aad_counts_toward_send_and_receive_budget() {
+        let (mut client, mut server) = channel();
+        client.sent_bytes = MAX_BYTES - 2;
+        server.received_bytes = MAX_BYTES - 2;
+        let close = client.close(b"ok").expect("close at exact budget");
+        assert_eq!(client.sent_bytes, MAX_BYTES);
+        assert_eq!(server.open(&close, b"ok"), Ok(None));
+        assert_eq!(server.received_bytes, MAX_BYTES);
+    }
+
 }

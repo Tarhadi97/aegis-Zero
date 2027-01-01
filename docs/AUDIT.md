@@ -106,6 +106,9 @@ Siapa pun atau alat apa pun yang punya akses tulis bisa langsung mengubahnya,
 dan sudah ada beberapa PR dengan rancangan yang saling bertentangan.
 *Saran:* pasang ruleset (larang force push, wajib CI hijau).
 
+**M9. Batas byte penerimaan dan AAD tidak simetris.** *Diperbaiki pada branch remediation; menunggu CI.* Penerima kini menghitung byte plaintext dan AAD sebelum mengubah counter, membatasi AAD hingga 64 KiB pada seal/close/open, menghitung AAD penutup, dan menolak record data pada counter terakhir yang dicadangkan untuk close.
+*Uji:* `aad_is_bounded_on_send_close_and_receive`, `receive_byte_budget_is_enforced_before_state_commit`, `final_record_number_accepts_only_authenticated_close`.
+
 ## Low
 
 Diperbaiki:
@@ -113,7 +116,7 @@ Diperbaiki:
 * **L1.** Program berhenti mendadak (panic) kalau keacakan sistem operasi gagal
   saat jabat tangan; sekarang berupa galat.
   *Uji:* `losing_randomness_is_an_error_not_a_panic`.
-* **L2.** Tidak ada batas jumlah byte per sesi; sekarang 256 GiB per arah.
+* **L2.** Batas 256 GiB per arah kini diperiksa saat mengirim dan menerima; AAD juga dihitung. Batas AAD per record adalah 64 KiB.
   *Uji:* `byte_limit_ends_the_session`, `record_limit_ends_the_session`.
 * **L3.** Teks asli yang diterima tidak dihapus dari memori; sekarang dihapus
   otomatis (dijamin oleh tipe data).

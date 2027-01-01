@@ -120,7 +120,8 @@ protocol; the application decides how the other side learns it.
 * A closing record has empty `data` and is the last record of its direction.
 * Each direction carries at most 2^24 records, and the last number is reserved
   for the closing record.
-* A sender stops sending data after 2^38 bytes of `data` plus `aad`.
+* Both directions enforce 2^38 bytes of `data` plus `aad`, including the closing record's AAD.
+* The Rust API rejects AAD larger than 64 KiB before cryptographic processing. AAD is application-supplied and is not carried on the wire.
 
 The receiver accepts only the record for its expected `n`, so replayed, dropped,
 reordered and reflected records are rejected. It does not advance `n` for a

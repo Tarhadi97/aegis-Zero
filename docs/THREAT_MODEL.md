@@ -18,7 +18,8 @@ protocol version 5 ([PROTOCOL.md](PROTOCOL.md)).
 * The host, the compiler and the dependencies are not already compromised.
 * The transport delivers complete records in order.
 * A process holding a session is never duplicated (`fork`, cloned virtual
-  machine).
+  machine). The library records the creating PID and rejects `seal`/`open` when
+  the current PID differs. This does not detect VM snapshots that preserve PID.
 
 ## Attacker
 
@@ -47,7 +48,9 @@ with a quantum computer later; sees message sizes and timing.
 2. **ML-KEM and ML-DSA implementations** in Rust have not been independently
    audited. Standardised algorithms do not make an implementation assured.
 3. **Denial of service.** A handshake is unauthenticated and costs the server
-   about 1 ms of CPU. Limit rates and concurrency, and set timeouts.
+   about 1 ms of CPU. The library does not yet provide a built-in admission
+   limiter; applications must limit rates and concurrency before calling
+   `server_handshake`, and set transport timeouts.
 4. **Key management.** Storage, rotation, revocation and recovery of identity
    seeds are the application's job. To rotate a server key, give clients the new
    public key first; a client can retry with the old one during the change.

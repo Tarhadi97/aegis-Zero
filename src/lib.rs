@@ -22,8 +22,9 @@
 //! * If several threads send, hold one lock around both [`Session::seal`] and
 //!   the write, so that records leave in the order they were sealed.
 //! * After any error from [`Session::open`], drop the connection.
-//! * Never use one session in two copies of a process (`fork`, a cloned virtual
-//!   machine): both would encrypt with the same nonces.
+//! * Never use one session in two copies of a process: both would encrypt with
+//!   the same nonces. A `fork` is detected and refused; a cloned or restored
+//!   virtual machine cannot be detected.
 //! * Limit the rate of incoming handshakes; each one costs the server two signatures.
 //! * Handshakes need about 400 KiB of stack; very small thread stacks overflow.
 //!
@@ -120,6 +121,8 @@ pub const MAX_RECORDS: u64 = 1 << 24;
 /// Plaintext and `aad` bytes that one side may send before a new handshake is
 /// needed (256 GiB). Keeps the amount of data under one key small.
 pub const MAX_BYTES: u64 = 1 << 38;
+/// Largest `aad` accepted with one record (64 KiB).
+pub const MAX_AAD_LEN: usize = 64 * 1024;
 /// Bytes that [`Session::seal`] adds to a plaintext (a type byte and two
 /// authentication tags).
 pub const RECORD_OVERHEAD: usize = 1 + 2 * TAG_LEN;
@@ -157,6 +160,12 @@ pub enum AegisError {
     SessionExhausted,
     /// This direction of the channel was already closed.
     Closed,
+    /// A consistency check on the library's own work failed. Suspect faulty
+    /// memory or hardware: drop the session and do not trust the machine.
+    FaultDetected,
+    /// The process was forked after this handshake or session was made. The copy
+    /// must not use it: it would repeat the other process's nonces.
+    SessionInvalidatedByFork,
 }
 
 impl core::fmt::Display for AegisError {
@@ -172,6 +181,8 @@ impl core::fmt::Display for AegisError {
             Self::MessageTooLarge => "message too large",
             Self::SessionExhausted => "session used up",
             Self::Closed => "channel closed",
+            Self::FaultDetected => "consistency check failed",
+            Self::SessionInvalidatedByFork => "session belongs to another process",
         })
     }
 }
@@ -236,7 +247,8 @@ impl IdentitySecretKey {
     /// Signs a message with both algorithms.
     ///
     /// # Errors
-    /// [`AegisError::OperationFailed`] if signing fails.
+    /// [`AegisError::OperationFailed`] if signing fails, and
+    /// [`AegisError::FaultDetected`] if the signature does not verify.
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, AegisError> {
         self.sign_in_domain(DOMAIN_MESSAGE, message)
     }
@@ -253,6 +265,13 @@ impl IdentitySecretKey {
         let mut signature = Vec::with_capacity(SIGNATURE_LEN);
         signature.extend_from_slice(&classical.to_bytes());
         signature.extend_from_slice(&quantum.encode());
+        #[cfg(test)]
+        tests::injected_signing_fault(&mut signature);
+        // Ed25519 signing is deterministic, so one wrong computation released to
+        // an attacker can give away the key. Check the result before using it.
+        self.public_key()
+            .verify_in_domain(domain, message, &signature)
+            .map_err(|_| AegisError::FaultDetected)?;
         Ok(signature)
     }
 }
@@ -330,12 +349,42 @@ impl IdentityPublicKey {
     }
 }
 
+/// A record number, stored as is and inverted. A bit flipped by faulty hardware
+/// could otherwise send the number back, and a repeated number repeats a nonce.
+/// This catches accidents, not an attacker who can write to memory at will.
+#[derive(Zeroize)]
+struct Counter {
+    value: u64,
+    inverse: u64,
+}
+
+impl Counter {
+    const ZERO: Self = Self {
+        value: 0,
+        inverse: u64::MAX,
+    };
+
+    fn get(&self) -> Result<u64, AegisError> {
+        // `black_box` stops the compiler from assuming that the two agree.
+        let value = std::hint::black_box(self.value);
+        if value != !std::hint::black_box(self.inverse) {
+            return Err(AegisError::FaultDetected);
+        }
+        Ok(value)
+    }
+
+    fn set(&mut self, value: u64) {
+        self.value = value;
+        self.inverse = !value;
+    }
+}
+
 /// Keys and record counter for one direction. Erased when dropped.
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Direction {
     aes_key: [u8; 32],
     chacha_key: [u8; 32],
-    next: u64,
+    next: Counter,
 }
 
 /// Each (key, counter) pair is used once, so the counter is a safe nonce.
@@ -366,6 +415,29 @@ pub struct Session {
     sent_bytes: u64,
     sent_close: bool,
     peer_closed: bool,
+    received_bytes: u64,
+    owner: u32,
+}
+
+/// The running process, to notice a `fork`.
+#[cfg(any(unix, windows))]
+fn process_id() -> u32 {
+    std::process::id()
+}
+
+/// Other targets, such as WebAssembly, cannot fork, and asking them for a
+/// process ID panics.
+#[cfg(not(any(unix, windows)))]
+fn process_id() -> u32 {
+    0
+}
+
+fn owned_here(owner: u32) -> Result<(), AegisError> {
+    if owner == process_id() {
+        Ok(())
+    } else {
+        Err(AegisError::SessionInvalidatedByFork)
+    }
 }
 
 impl Session {
@@ -377,6 +449,8 @@ impl Session {
             sent_bytes: 0,
             sent_close: false,
             peer_closed: false,
+            received_bytes: 0,
+            owner: process_id(),
         }
     }
 
@@ -416,8 +490,10 @@ impl Session {
     /// Encrypts and authenticates one record. `aad` is authenticated but not encrypted.
     ///
     /// # Errors
-    /// [`AegisError::MessageTooLarge`], [`AegisError::Closed`],
-    /// [`AegisError::SessionExhausted`] or [`AegisError::OperationFailed`].
+    /// [`AegisError::MessageTooLarge`] (`plaintext` or `aad`),
+    /// [`AegisError::Closed`], [`AegisError::SessionExhausted`],
+    /// [`AegisError::SessionInvalidatedByFork`], [`AegisError::FaultDetected`]
+    /// or [`AegisError::OperationFailed`].
     pub fn seal(&mut self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         if plaintext.len() > MAX_PLAINTEXT_LEN {
             return Err(AegisError::MessageTooLarge);
@@ -439,8 +515,10 @@ impl Session {
     /// peer that nothing is missing. The other direction stays open.
     ///
     /// # Errors
-    /// [`AegisError::Closed`], [`AegisError::SessionExhausted`] or
-    /// [`AegisError::OperationFailed`].
+    /// [`AegisError::MessageTooLarge`] (`aad`), [`AegisError::Closed`],
+    /// [`AegisError::SessionExhausted`],
+    /// [`AegisError::SessionInvalidatedByFork`], [`AegisError::FaultDetected`]
+    /// or [`AegisError::OperationFailed`].
     pub fn close(&mut self, aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         let record = self.seal_record(RECORD_CLOSE, &[], aad, MAX_RECORDS)?;
         self.sent_close = true;
@@ -454,15 +532,19 @@ impl Session {
         aad: &[u8],
         limit: u64,
     ) -> Result<Vec<u8>, AegisError> {
+        owned_here(self.owner)?;
         if self.sent_close {
             return Err(AegisError::Closed);
         }
-        let counter = self.send.next;
+        if aad.len() > MAX_AAD_LEN {
+            return Err(AegisError::MessageTooLarge);
+        }
+        let counter = self.send.next.get()?;
         if counter >= limit {
             return Err(AegisError::SessionExhausted);
         }
         // Use up the number first: no failure below may ever lead to a reused nonce.
-        self.send.next = counter + 1;
+        self.send.next.set(counter + 1);
 
         let (aes_nonce, chacha_nonce) = nonces(counter);
         // Holds the plaintext until encrypted, so it is wiped if anything fails.
@@ -486,20 +568,26 @@ impl Session {
     ///
     /// # Errors
     /// [`AegisError::Closed`] after the closing record,
-    /// [`AegisError::InvalidInputLength`], [`AegisError::SessionExhausted`] or
-    /// [`AegisError::IntegrityViolation`].
+    /// [`AegisError::InvalidInputLength`], [`AegisError::MessageTooLarge`]
+    /// (`aad`), [`AegisError::SessionExhausted`],
+    /// [`AegisError::SessionInvalidatedByFork`], [`AegisError::FaultDetected`]
+    /// or [`AegisError::IntegrityViolation`].
     pub fn open(
         &mut self,
         record: &[u8],
         aad: &[u8],
     ) -> Result<Option<Zeroizing<Vec<u8>>>, AegisError> {
+        owned_here(self.owner)?;
         if self.peer_closed {
             return Err(AegisError::Closed);
+        }
+        if aad.len() > MAX_AAD_LEN {
+            return Err(AegisError::MessageTooLarge);
         }
         if !(RECORD_OVERHEAD..=MAX_PLAINTEXT_LEN + RECORD_OVERHEAD).contains(&record.len()) {
             return Err(AegisError::InvalidInputLength);
         }
-        let counter = self.receive.next;
+        let counter = self.receive.next.get()?;
         if counter >= MAX_RECORDS {
             return Err(AegisError::SessionExhausted);
         }
@@ -513,12 +601,24 @@ impl Session {
             .decrypt_in_place(&aes_nonce, aad, &mut *buffer)
             .map_err(|_| AegisError::IntegrityViolation)?;
         let message = match buffer.pop() {
-            Some(RECORD_DATA) => Some(buffer),
+            // The last record number is kept for closing.
+            Some(RECORD_DATA) if counter < MAX_RECORDS - 1 => Some(buffer),
             Some(RECORD_CLOSE) if buffer.is_empty() => None,
             _ => return Err(AegisError::IntegrityViolation),
         };
+        // The peer is held to the same data limit as this side's own sending.
+        if let Some(data) = &message {
+            let received_bytes = self
+                .received_bytes
+                .saturating_add(data.len() as u64)
+                .saturating_add(aad.len() as u64);
+            if received_bytes > MAX_BYTES {
+                return Err(AegisError::SessionExhausted);
+            }
+            self.received_bytes = received_bytes;
+        }
 
-        self.receive.next = counter + 1;
+        self.receive.next.set(counter + 1);
         self.peer_closed = message.is_none();
         Ok(message)
     }
@@ -566,7 +666,7 @@ fn key_schedule(
         let mut direction = Direction {
             aes_key: <[u8; 32]>::default(),
             chacha_key: <[u8; 32]>::default(),
-            next: 0,
+            next: Counter::ZERO,
         };
         expand(aes_label, &mut direction.aes_key)?;
         expand(chacha_label, &mut direction.chacha_key)?;
@@ -603,6 +703,7 @@ pub struct ClientHandshake {
     classical: X25519Secret,
     quantum: DecapsulationKey,
     hello: Vec<u8>,
+    owner: u32,
 }
 
 impl ClientHandshake {
@@ -623,6 +724,7 @@ impl ClientHandshake {
             classical,
             quantum,
             hello: hello.clone(),
+            owner: process_id(),
         };
         Ok((pending, hello))
     }
@@ -638,14 +740,17 @@ impl ClientHandshake {
     /// # Errors
     /// [`AegisError::InvalidSignature`] if the message is not that server's answer
     /// to this handshake (or the contexts differ),
-    /// [`AegisError::IntegrityViolation`] if key confirmation fails, or another
-    /// [`AegisError`] for malformed input.
+    /// [`AegisError::IntegrityViolation`] if key confirmation fails,
+    /// [`AegisError::SessionInvalidatedByFork`] in a forked copy of the process
+    /// that started the handshake, or another [`AegisError`] for malformed input.
     pub fn finish(
         self,
         server: &IdentityPublicKey,
         server_hello: &[u8],
         context: &[u8],
     ) -> Result<Session, AegisError> {
+        // Both copies of a forked process would derive the same keys.
+        owned_here(self.owner)?;
         let body = message_body(server_hello, SERVER_HELLO_LEN)?;
         let (share, rest) = server_hello.split_at(SERVER_SHARE_LEN);
         let (signature, confirmation) = rest.split_at(SIGNATURE_LEN);
@@ -752,6 +857,15 @@ mod tests {
     thread_local! {
         /// Random draws that still succeed before the system "fails".
         static DRAWS_LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+        /// Byte of the next signature to damage, as faulty hardware might.
+        static DAMAGE: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// Called by `sign_in_domain` in test builds only.
+    pub(super) fn injected_signing_fault(signature: &mut [u8]) {
+        if let Some(at) = DAMAGE.with(Cell::take) {
+            signature[at] ^= 1;
+        }
     }
 
     /// Called by `random_bytes` in test builds only.
@@ -823,8 +937,8 @@ mod tests {
     #[test]
     fn record_limit_ends_the_session() {
         let (mut client, mut server) = channel();
-        client.send.next = MAX_RECORDS - 2;
-        server.receive.next = MAX_RECORDS - 2;
+        client.send.next.set(MAX_RECORDS - 2);
+        server.receive.next.set(MAX_RECORDS - 2);
 
         let record = client.seal(b"last data", b"").expect("last data record");
         assert!(server.open(&record, b"").expect("open").is_some());
@@ -853,7 +967,11 @@ mod tests {
         assert_eq!(client.sent_bytes, MAX_BYTES);
         assert_eq!(client.seal(b"x", b""), Err(AegisError::SessionExhausted));
         assert_eq!(client.seal(b"", b"x"), Err(AegisError::SessionExhausted));
-        assert_eq!(client.send.next, 1, "refused data must not use a number");
+        assert_eq!(
+            client.send.next.get(),
+            Ok(1),
+            "refused data must not use a number"
+        );
 
         // Closing and receiving stay possible.
         let goodbye = client.close(b"header").expect("close");
@@ -874,7 +992,7 @@ mod tests {
                 Err(AegisError::IntegrityViolation)
             );
             assert!(!server.peer_closed());
-            assert_eq!(server.receive.next, 0);
+            assert_eq!(server.receive.next.get(), Ok(0));
         }
     }
 
@@ -1026,5 +1144,77 @@ mod tests {
         assert_eq!(answer([0; 32]), Some(AegisError::InvalidPublicKey));
         // Acceptable values, but no proof of holding the matching keys.
         assert_eq!(answer([9; 32]), Some(AegisError::IntegrityViolation));
+    }
+
+    #[test]
+    fn a_peer_is_held_to_the_limits_too() {
+        // Data on the number kept for closing, from a sender that ignores that.
+        let (mut client, mut server) = channel();
+        client.send.next.set(MAX_RECORDS - 1);
+        server.receive.next.set(MAX_RECORDS - 1);
+        let record = client.seal_record(RECORD_DATA, b"x", b"", MAX_RECORDS);
+        assert_eq!(
+            server.open(&record.expect("seal"), b"").err(),
+            Some(AegisError::IntegrityViolation)
+        );
+
+        // Data beyond the byte limit is refused without using up a number.
+        let (mut client, mut server) = channel();
+        server.received_bytes = MAX_BYTES - 1;
+        let record = client.seal(b"xy", b"").expect("seal");
+        assert_eq!(
+            server.open(&record, b"").err(),
+            Some(AegisError::SessionExhausted)
+        );
+        assert_eq!(server.receive.next.get(), Ok(0));
+
+        // Associated data is bounded in every direction.
+        let big = vec![0; MAX_AAD_LEN + 1];
+        assert_eq!(client.seal(b"", &big), Err(AegisError::MessageTooLarge));
+        assert_eq!(client.close(&big), Err(AegisError::MessageTooLarge));
+        assert_eq!(
+            server.open(&record, &big).err(),
+            Some(AegisError::MessageTooLarge)
+        );
+        assert!(client.seal(b"", &big[..MAX_AAD_LEN]).is_ok());
+
+        // Exactly at both limits, the receiver accepts.
+        let (mut client, mut server) = channel();
+        let aad = &big[..MAX_AAD_LEN];
+        server.received_bytes = MAX_BYTES - 2 - MAX_AAD_LEN as u64;
+        let record = client.seal(b"xy", aad).expect("seal");
+        assert!(server.open(&record, aad).is_ok());
+        assert_eq!(server.received_bytes, MAX_BYTES);
+    }
+
+    #[test]
+    fn a_wrong_signature_is_never_released() {
+        let identity = IdentitySecretKey::from_seed(&[7; 64]);
+        // One flipped bit in the Ed25519 half, then one in the ML-DSA half.
+        for at in [0, ED25519_SIGNATURE_LEN] {
+            DAMAGE.with(|damage| damage.set(Some(at)));
+            assert_eq!(identity.sign(b"m"), Err(AegisError::FaultDetected));
+        }
+        assert!(identity.sign(b"m").is_ok());
+    }
+
+    #[test]
+    fn a_flipped_bit_in_a_counter_cannot_repeat_a_nonce() {
+        let (mut client, mut server) = channel();
+        let mut record = Vec::new();
+        for _ in 0..5 {
+            record = client.seal(b"x", b"").expect("seal");
+            server.open(&record, b"").expect("open");
+        }
+        // 5 becomes 1: the nonce of the second record would be used again.
+        client.send.next.value ^= 4;
+        assert_eq!(client.seal(b"y", b""), Err(AegisError::FaultDetected));
+        assert_eq!(client.close(b""), Err(AegisError::FaultDetected));
+        // A receiver moved back would accept an old record a second time.
+        server.receive.next.value = 4;
+        assert_eq!(
+            server.open(&record, b"").err(),
+            Some(AegisError::FaultDetected)
+        );
     }
 }

@@ -482,6 +482,7 @@ fn published_constants_match_the_protocol() {
     assert_eq!(SIGNATURE_LEN, 4691);
     assert_eq!(CLIENT_HELLO_LEN, 1601);
     assert_eq!(SERVER_HELLO_LEN, 6324);
+    assert_eq!(aegis_zero::MAX_AAD_LEN, 65_536);
 }
 
 #[test]
@@ -680,7 +681,7 @@ fn a_handshake_fits_in_a_one_megabyte_stack() {
 #[test]
 fn every_error_has_its_own_message() {
     use AegisError as E;
-    let errors: [Box<dyn std::error::Error>; 10] = [
+    let errors: [Box<dyn std::error::Error>; 12] = [
         E::RandomnessUnavailable,
         E::InvalidInputLength,
         E::UnsupportedVersion,
@@ -691,11 +692,13 @@ fn every_error_has_its_own_message() {
         E::MessageTooLarge,
         E::SessionExhausted,
         E::Closed,
+        E::FaultDetected,
+        E::SessionInvalidatedByFork,
     ]
     .map(Into::into);
     let mut messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
     assert!(messages.iter().all(|message| !message.is_empty()));
     messages.sort();
     messages.dedup();
-    assert_eq!(messages.len(), 10);
+    assert_eq!(messages.len(), 12);
 }

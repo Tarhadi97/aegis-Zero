@@ -90,6 +90,34 @@ jobs:
           cargo build --locked --example interop
           "$RUNNER_TEMP/venv/bin/python" interop/interop.py target/debug/examples/interop
 
+  formal:
+    name: Model check the record layer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the pinned model checker (TLA+ tools 1.7.4)
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum --check
+
+      - name: The model holds with the counter check, and breaks without it
+        working-directory: formal
+        run: |
+          tlc() { java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -metadir "$RUNNER_TEMP/$1" -config "$1.cfg" RecordLayer.tla; }
+          tlc Guarded
+          if tlc Unguarded > "$RUNNER_TEMP/unguarded.log"; then
+            echo "expected a counterexample without the counter check"
+            exit 1
+          fi
+          grep 'Invariant NoNonceReuse is violated' "$RUNNER_TEMP/unguarded.log"
+
   platforms:
     name: Tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

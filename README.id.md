@@ -40,7 +40,8 @@ Lihat contoh kode di [README.md](README.md#usage).
   `seal` sekaligus penulisannya, supaya urutan record tidak tertukar.
 * Kalau `open` mengembalikan galat, putuskan sambungan.
 * Kalau sambungan berakhir saat `peer_closed()` masih `false`, ada data yang hilang.
-* Jangan menggandakan proses yang memegang sesi (`fork`, mesin virtual hasil salin).
+* Jangan menyalin atau memulihkan snapshot mesin virtual yang memegang sesi,
+  karena tidak bisa dideteksi. (`fork` terdeteksi: salinannya mendapat galat.)
 * Batasi laju dan jumlah jabat tangan, dan pasang batas waktu jaringan.
 * Jabat tangan memerlukan stack sekitar 400 KiB.
 

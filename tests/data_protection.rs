@@ -530,3 +530,11 @@ fn published_sizes_do_not_change() {
     assert_eq!((MAX_NAME_LEN, MAX_LOG_NAME_LEN), (1_024, 1_024));
     assert_eq!(MAX_EVENT_LEN, 65_536);
 }
+
+#[test]
+fn new_master_keys_are_random() {
+    let first = Keyring::generate_master_key().expect("random");
+    let second = Keyring::generate_master_key().expect("random");
+    assert_ne!(*first, *second);
+    assert!(first.iter().any(|&byte| byte != first[0]));
+}

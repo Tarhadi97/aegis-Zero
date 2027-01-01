@@ -353,7 +353,6 @@ fn decrypt(
     Ok(buffer)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,11 +370,37 @@ mod tests {
         let sealed = subject.seal(&place, b"1000").expect("seal");
 
         assert_eq!(&*subject.open(&place, &sealed).expect("open"), b"1000");
-        assert!(subject.open(&Place { record: b"account-2", ..place }, &sealed).is_err());
-        assert!(subject.open(&Place { field: b"limit", ..place }, &sealed).is_err());
-        assert!(subject.open(&Place { version: 5, ..place }, &sealed).is_err());
+        assert!(subject
+            .open(
+                &Place {
+                    record: b"account-2",
+                    ..place
+                },
+                &sealed
+            )
+            .is_err());
+        assert!(subject
+            .open(
+                &Place {
+                    field: b"limit",
+                    ..place
+                },
+                &sealed
+            )
+            .is_err());
+        assert!(subject
+            .open(
+                &Place {
+                    version: 5,
+                    ..place
+                },
+                &sealed
+            )
+            .is_err());
 
-        let (other_subject, _) = keyring.create_subject(b"customer-2").expect("other subject");
+        let (other_subject, _) = keyring
+            .create_subject(b"customer-2")
+            .expect("other subject");
         assert!(other_subject.open(&place, &sealed).is_err());
     }
 
@@ -395,8 +420,12 @@ mod tests {
         let last = modified.len() - 1;
         modified[last] ^= 1;
         assert!(subject.open(&place, &modified).is_err());
-        assert!(subject.open(&place, &sealed[..SEALED_OVERHEAD - 1]).is_err());
-        assert!(subject.open(&place, &vec![0u8; SEALED_OVERHEAD + MAX_PLAINTEXT_LEN + 1]).is_err());
+        assert!(subject
+            .open(&place, &sealed[..SEALED_OVERHEAD - 1])
+            .is_err());
+        assert!(subject
+            .open(&place, &vec![0u8; SEALED_OVERHEAD + MAX_PLAINTEXT_LEN + 1])
+            .is_err());
     }
 
     #[test]
@@ -407,19 +436,34 @@ mod tests {
         let (subject, wrapped_old) = old_keyring.create_subject(b"customer-10").expect("subject");
 
         let mut new_keyring = Keyring::new(11, &new_master);
-        new_keyring.add_old_key(10, &old_master).expect("add old key");
+        new_keyring
+            .add_old_key(10, &old_master)
+            .expect("add old key");
         let wrapped_new = new_keyring
             .rewrap_subject(b"customer-10", &wrapped_old)
             .expect("rewrap");
 
         assert_eq!(master_key_id(&wrapped_old).expect("old id"), 10);
         assert_eq!(master_key_id(&wrapped_new).expect("new id"), 11);
-        assert!(new_keyring.open_subject(b"customer-10", &wrapped_new).is_ok());
-        assert!(new_keyring.open_subject(b"another-customer", &wrapped_new).is_err());
+        assert!(new_keyring
+            .open_subject(b"customer-10", &wrapped_new)
+            .is_ok());
+        assert!(new_keyring
+            .open_subject(b"another-customer", &wrapped_new)
+            .is_err());
 
-        let place = Place { record: b"r", field: b"f", version: 1 };
+        let place = Place {
+            record: b"r",
+            field: b"f",
+            version: 1,
+        };
         let value = subject.seal(&place, b"preserved").expect("seal");
-        let reopened = new_keyring.open_subject(b"customer-10", &wrapped_new).expect("open");
-        assert_eq!(&*reopened.open(&place, &value).expect("value"), b"preserved");
+        let reopened = new_keyring
+            .open_subject(b"customer-10", &wrapped_new)
+            .expect("open");
+        assert_eq!(
+            &*reopened.open(&place, &value).expect("value"),
+            b"preserved"
+        );
     }
 }

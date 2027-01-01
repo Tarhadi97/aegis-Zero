@@ -1,21 +1,24 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Status
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+aegis-Zero is experimental. It has not been independently audited or certified,
+and no version is supported for production use. Only the latest commit on `main`
+is fixed.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
+Use **Security → Report a vulnerability** on this repository (GitHub private
+vulnerability reporting). Please do not open a public issue, and do not include
+real secrets or private keys.
 
-Use this section to tell people how to report a vulnerability.
+Include the commit, the platform, the impact, what an attacker needs, and a
+minimal reproduction if it is safe to share. This is a small project without a
+guaranteed response time.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+## Claims
+
+Do not describe this software as FIPS validated, Common Criteria certified,
+NIST certified, quantum-proof or approved by any government. Cryptography is
+subject to different laws in different countries, including export, privacy and
+procurement rules; check those that apply before using or distributing it.

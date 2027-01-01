@@ -1,15 +1,12 @@
-
 name: AEGIS Zero CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-  workflow_dispatch: read
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: aegis-ci-${{ github.ref }}
@@ -18,50 +15,101 @@ concurrency:
 jobs:
   verify:
     name: Security Verification
-    runs-on: ubuntu-latest
-
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - name: Checkout SHA-256 Repository
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-          mkdir -p "$RUNNER_TEMP/aegis"
-          cd "$RUNNER_TEMP/aegis"
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
 
-          git init --object-format=sha256
-
-          git remote add origin \
-            "https://github.com/${REPOSITORY}.git"
-
-          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
-
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" \
-            fetch --no-tags origin "$SHA"
-
-          git checkout --detach FETCH_HEAD
-
-          test "$(git rev-parse HEAD)" = "$SHA"
-
-          echo "Checkout successful"
-          git rev-parse --show-object-format
-          git log -1 --oneline
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Verify Formatting
-        working-directory: ${{ runner.temp }}/aegis
+      - name: Verify formatting
         run: cargo fmt --all -- --check
 
-      - name: Static Analysis
-        working-directory: ${{ runner.temp }}/aegis
-        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Static analysis
+        run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Run Tests
-        working-directory: ${{ runner.temp }}/aegis
-        run: cargo test --all-features
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Tests (release profile)
+        run: cargo test --locked --release
+
+      - name: Documentation builds without warnings
+        run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Fuzz targets compile and pass the lints
+        run: |
+          cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
+
+  msrv:
+    name: Oldest supported Rust (1.89)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.89
+        run: rustup toolchain install 1.89 --profile minimal
+
+      - name: Tests
+        run: cargo +1.89 test --locked
+
+  interop:
+    name: Cross-check with OpenSSL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Install the second implementation's library
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --only-binary=:all: -r interop/requirements.txt
+
+      - name: Handshake, records and signatures in both roles
+        run: |
+          cargo build --locked --example interop
+          "$RUNNER_TEMP/venv/bin/python" interop/interop.py target/debug/examples/interop
+
+  platforms:
+    name: Tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Tests (release profile)
+        run: cargo test --locked --release

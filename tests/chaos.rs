@@ -133,7 +133,12 @@ fn run(identity: &IdentitySecretKey, seed: u64) {
 #[test]
 fn a_hostile_network_never_changes_what_arrives() {
     let identity = IdentitySecretKey::from_seed(&[7; 64]);
-    for seed in 0..RUNS {
+    // The nightly job raises this a long way.
+    let runs = std::env::var("AEGIS_CHAOS_RUNS")
+        .ok()
+        .and_then(|runs| runs.parse().ok())
+        .unwrap_or(RUNS);
+    for seed in 0..runs {
         run(&identity, seed);
     }
 }

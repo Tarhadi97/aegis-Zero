@@ -88,6 +88,9 @@ use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+pub mod ledger;
+pub mod vault;
+
 const VERSION: u8 = 5;
 
 // The last byte inside every record.
@@ -144,7 +147,7 @@ pub enum AegisError {
     RandomnessUnavailable,
     /// An input has the wrong length.
     InvalidInputLength,
-    /// The peer speaks another protocol version.
+    /// The peer or the stored data uses a version this library does not know.
     UnsupportedVersion,
     /// A public key is malformed or weak.
     InvalidPublicKey,
@@ -166,6 +169,10 @@ pub enum AegisError {
     /// The process was forked after this handshake or session was made. The copy
     /// must not use it: it would repeat the other process's nonces.
     SessionInvalidatedByFork,
+    /// The keyring has no master key with the id a wrapped key names.
+    UnknownKey,
+    /// The keyring already holds a master key under this id.
+    DuplicateKeyId,
 }
 
 impl core::fmt::Display for AegisError {
@@ -183,6 +190,8 @@ impl core::fmt::Display for AegisError {
             Self::Closed => "channel closed",
             Self::FaultDetected => "consistency check failed",
             Self::SessionInvalidatedByFork => "session belongs to another process",
+            Self::UnknownKey => "unknown master key",
+            Self::DuplicateKeyId => "master key id already in use",
         })
     }
 }

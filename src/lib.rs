@@ -92,6 +92,7 @@ use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub mod ledger;
+pub mod trust_registry;
 pub mod vault;
 
 const VERSION: u8 = 5;
@@ -325,6 +326,16 @@ impl IdentityPublicKey {
             classical,
             quantum: ml_dsa::VerifyingKey::decode(quantum),
         })
+    }
+
+    /// Returns the stable identifier for this complete serialized public key.
+    ///
+    /// The identifier is SHA-256 over a versioned domain separator and the
+    /// canonical public-key serialization. It is an identifier, not proof that
+    /// the key is trusted or currently active.
+    #[must_use]
+    pub fn key_id(&self) -> trust_registry::IdentityKeyId {
+        trust_registry::IdentityKeyId::from_public_key(self)
     }
 
     /// Checks a signature made by [`IdentitySecretKey::sign`].

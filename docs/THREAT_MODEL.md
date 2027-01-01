@@ -50,10 +50,17 @@ with a quantum computer later; sees message sizes and timing.
 2. **ML-KEM and ML-DSA implementations** in Rust have not been independently
    audited. Standardised algorithms do not make an implementation assured.
 3. **Denial of service.** A handshake is unauthenticated and costs the server
-   about 1 ms of CPU. Limit rates and concurrency, and set timeouts.
+   CPU for two signatures. This library has no network listener or connection
+   scheduler, so it cannot enforce per-peer rate limits or concurrency. The
+   integrating server must apply admission control before expensive work,
+   bounded queues, handshake deadlines, per-source and global rate limits, and
+   load tests. Do not expose the raw handshake operation without those controls.
 4. **Key management.** Storage, rotation, revocation and recovery of identity
-   seeds are the application's job. To rotate a server key, give clients the new
-   public key first; a client can retry with the old one during the change.
+   seeds are the application's job. Maintain a versioned trust store and a
+   revocation mechanism delivered over an authenticated administrative channel.
+   Clients must reject revoked key identifiers and must not silently fall back
+   to an obsolete key. To rotate a server key, distribute the new public key
+   through a trusted route before activation.
 5. **Traffic analysis.** Sizes and timing are visible.
 6. **Side channels** have not been measured. Of fault attacks, only the two
    listed above are covered: a fault that skips a check or alters a key is not.

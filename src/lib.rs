@@ -924,6 +924,38 @@ mod tests {
     }
 
     #[test]
+    fn aad_is_bounded_on_send_close_and_receive() {
+        let (mut sender, mut receiver) = channel();
+        let oversized = vec![0u8; MAX_AAD_LEN + 1];
+        assert_eq!(sender.seal(b"x", &oversized), Err(AegisError::MessageTooLarge));
+        assert_eq!(sender.close(&oversized), Err(AegisError::MessageTooLarge));
+        let record = sender.seal(b"x", b"").expect("valid record");
+        assert_eq!(receiver.open(&record, &oversized), Err(AegisError::MessageTooLarge));
+        assert_eq!(receiver.receive.next, 0, "rejected local AAD must not consume a counter");
+    }
+
+    #[test]
+    fn receive_byte_budget_is_enforced_before_state_commit() {
+        let (mut sender, mut receiver) = channel();
+        let record = sender.seal(b"x", b"").expect("record");
+        receiver.received_bytes = MAX_BYTES - 1;
+        assert_eq!(receiver.open(&record, b""), Err(AegisError::SessionExhausted));
+        assert_eq!(receiver.receive.next, 0);
+        assert_eq!(receiver.received_bytes, MAX_BYTES - 1);
+    }
+
+    #[test]
+    fn final_record_number_accepts_only_authenticated_close() {
+        let (mut sender, mut receiver) = channel();
+        sender.send.next = MAX_RECORDS - 1;
+        receiver.receive.next = MAX_RECORDS - 1;
+        let data = sender.seal_record(RECORD_DATA, b"not close", b"", MAX_RECORDS)
+            .expect("construct invalid final data record");
+        assert_eq!(receiver.open(&data, b""), Err(AegisError::IntegrityViolation));
+        assert_eq!(receiver.receive.next, MAX_RECORDS - 1);
+    }
+
+    #[test]
     fn unexpected_record_types_are_rejected() {
         // A peer that holds the keys but does not follow the protocol.
         for (kind, data) in [(2, &b""[..]), (0xff, b"x"), (RECORD_CLOSE, b"x")] {

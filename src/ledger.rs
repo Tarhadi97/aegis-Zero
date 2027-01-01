@@ -200,18 +200,40 @@ mod tests {
         let checkpoint = log.checkpoint(&signer).expect("checkpoint");
         let public = signer.public_key();
 
-        let verified = verify(b"payments", [b"created".as_slice(), b"settled".as_slice()], &checkpoint, &public)
-            .expect("verify");
+        let verified = verify(
+            b"payments",
+            [b"created".as_slice(), b"settled".as_slice()],
+            &checkpoint,
+            &public,
+        )
+        .expect("verify");
         assert_eq!(verified.len(), 2);
         assert!(verify(b"payments", [b"created".as_slice()], &checkpoint, &public).is_err());
         assert!(verify(
             b"payments",
-            [b"created".as_slice(), b"settled".as_slice(), b"extra".as_slice()],
+            [
+                b"created".as_slice(),
+                b"settled".as_slice(),
+                b"extra".as_slice()
+            ],
             &checkpoint,
             &public
-        ).is_err());
-        assert!(verify(b"other-log", [b"created".as_slice(), b"settled".as_slice()], &checkpoint, &public).is_err());
-        assert!(verify(b"payments", [b"created".as_slice(), b"changed".as_slice()], &checkpoint, &public).is_err());
+        )
+        .is_err());
+        assert!(verify(
+            b"other-log",
+            [b"created".as_slice(), b"settled".as_slice()],
+            &checkpoint,
+            &public
+        )
+        .is_err());
+        assert!(verify(
+            b"payments",
+            [b"created".as_slice(), b"changed".as_slice()],
+            &checkpoint,
+            &public
+        )
+        .is_err());
     }
 
     #[test]
@@ -223,5 +245,4 @@ mod tests {
         assert_eq!(log.len(), 0);
         assert!(log.is_empty());
     }
-
 }

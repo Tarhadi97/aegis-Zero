@@ -17,8 +17,8 @@ protocol version 5 ([PROTOCOL.md](PROTOCOL.md)).
   as an error, never replaced by weaker randomness.
 * The host, the compiler and the dependencies are not already compromised.
 * The transport delivers complete records in order.
-* A process holding a session is never duplicated (`fork`, cloned virtual
-  machine).
+* A virtual machine holding a session is never cloned or restored from a
+  snapshot.
 
 ## Attacker
 
@@ -39,6 +39,9 @@ with a quantum computer later; sees message sizes and timing.
 | Relayed client login | Client proof signs the channel binding |
 | Cross-purpose use of a signature | Separate domains |
 | Weak or small-order public keys | Rejected |
+| One faulty signature computation | Signature checked before release |
+| A flipped bit in a record counter | Counter stored twice |
+| A forked process reusing nonces | Process ID checked (Unix, Windows) |
 
 ## Not addressed
 
@@ -52,7 +55,9 @@ with a quantum computer later; sees message sizes and timing.
    seeds are the application's job. To rotate a server key, give clients the new
    public key first; a client can retry with the old one during the change.
 5. **Traffic analysis.** Sizes and timing are visible.
-6. **Side channels and fault attacks** have not been studied on any target.
+6. **Side channels** have not been measured. Of fault attacks, only the two
+   listed above are covered: a fault that skips a check or alters a key is not.
+   Hardware that resists this is needed where it matters.
 7. **Memory.** Keys and received plaintext are erased on drop, but copies made by
    the application, the allocator or the operating system are not.
 

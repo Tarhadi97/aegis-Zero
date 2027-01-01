@@ -120,7 +120,10 @@ protocol; the application decides how the other side learns it.
 * A closing record has empty `data` and is the last record of its direction.
 * Each direction carries at most 2^24 records, and the last number is reserved
   for the closing record.
-* A sender stops sending data after 2^38 bytes of `data` plus `aad`.
+* A sender stops sending data after 2^38 bytes of `data` plus `aad`, and a
+  receiver refuses data beyond that. Closing records are not counted.
+* `aad` is at most 65,536 bytes per record.
+* A receiver refuses a data record that carries the reserved last number.
 
 The receiver accepts only the record for its expected `n`, so replayed, dropped,
 reordered and reflected records are rejected. It does not advance `n` for a

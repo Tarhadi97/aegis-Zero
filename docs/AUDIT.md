@@ -16,8 +16,8 @@ Yang diperiksa: kode lama di `main` (commit `6f6b13d`) dan penulisan ulangnya
 |---|---|---|---|
 | Critical | 2 | 2 | 0 |
 | High | 3 | 2 | 1 |
-| Medium | 8 | 4 | 4 |
-| Low | 14 | 8 | 6 |
+| Medium | 10 | 6 | 4 |
+| Low | 16 | 10 | 6 |
 
 Arti tingkat:
 
@@ -94,9 +94,10 @@ Siapa pun bisa memaksa server bekerja sekitar 0,6–0,8 ms CPU per permintaan
 (kira-kira 1.200 per detik menghabiskan satu inti).
 *Saran:* aplikasi wajib membatasi laju dan jumlah sambungan.
 
-**M6. Menggandakan proses membocorkan data.** *Terbuka, didokumentasikan.*
-Setelah `fork` atau salinan mesin virtual, dua proses memakai nonce yang sama.
-*Saran:* jangan pernah menggandakan proses yang memegang sesi.
+**M6. Proses atau mesin yang digandakan memakai nonce yang sama.**
+*Sebagian diperbaiki.* `fork` sekarang ditolak, termasuk untuk jabat tangan yang
+belum selesai. Salinan atau snapshot mesin virtual tetap tidak bisa dideteksi.
+*Uji:* `a_forked_child_cannot_use_the_handshake_or_the_session` (`fork` sungguhan).
 
 **M7. Kunci identitas tidak bisa dicabut.** *Terbuka.*
 Kalau kunci server bocor, klien tetap percaya sampai aplikasinya diganti
@@ -106,6 +107,18 @@ kuncinya. Rekaman lama tetap aman karena kunci sesi bersifat sementara.
 Siapa pun atau alat apa pun yang punya akses tulis bisa langsung mengubahnya,
 dan sudah ada beberapa PR dengan rancangan yang saling bertentangan.
 *Saran:* pasang ruleset (larang force push, wajib CI hijau).
+
+**M9. Gangguan perangkat keras saat menandatangani bisa membocorkan kunci.**
+Tanda tangan Ed25519 bersifat deterministik; hasil yang salah hitung dan terlanjur
+dikirim bisa dipakai untuk menghitung kunci rahasia.
+*Diperbaiki:* setiap tanda tangan diverifikasi sebelum dikeluarkan (jabat tangan
+server jadi sekitar 0,15 ms lebih lambat).
+*Uji:* `a_wrong_signature_is_never_released`.
+
+**M10. Satu bit terbalik pada penghitung membuat nonce terpakai ulang.**
+Kedua lapis enkripsi akan bocor untuk dua pesan itu.
+*Diperbaiki:* penghitung disimpan dua kali (asli dan terbalik) lalu dibandingkan.
+*Uji:* `a_flipped_bit_in_a_counter_cannot_repeat_a_nonce` dan model formal.
 
 ## Low
 
@@ -129,6 +142,12 @@ Diperbaiki:
 * **L8.** Alur rilis berada di folder bernama `. github` (ada spasi) sehingga
   tidak pernah jalan; dihapus. Saat ini tidak ada rilis otomatis.
 
+* **L15.** Penerima tidak memaksa lawan bicara mematuhi batas byte dan nomor
+  terakhir yang disediakan untuk penutup. Pertama diusulkan di PR #18 dan #19
+  (alat lain). *Uji:* `a_peer_is_held_to_the_limits_too`.
+* **L16.** Ukuran `aad` tidak dibatasi; sekarang paling besar 64 KiB (diusulkan
+  juga di PR #15, #18, #19). *Uji:* sama dengan L15.
+
 Terbuka, sudah didokumentasikan:
 
 * **L9.** Record yang ditolak tidak mengunci sesi; aplikasi wajib memutus
@@ -143,13 +162,27 @@ Terbuka, sudah didokumentasikan:
 * **L14.** Seed identitas yang berasal dari kata sandi mudah ditebak; pakai
   `generate_seed`.
 
+## Batas yang tidak bisa ditutup dengan kode ini
+
+Tidak ada perangkat lunak yang bisa dinyatakan "tanpa celah". Yang tetap terbuka:
+
+* gangguan fisik (laser, Rowhammer) yang melompati satu pemeriksaan atau mengubah
+  kunci di memori;
+* kebocoran lewat waktu eksekusi atau mikroarsitektur (Spectre), belum diukur;
+* kompiler, sistem operasi, atau pustaka yang sudah disusupi;
+* snapshot mesin virtual;
+* kesalahan rancangan yang belum terlihat tanpa tinjauan ahli manusia.
+
 ## Pengujian
 
 | Jenis | Hasil |
 |---|---|
-| Tes unit, integrasi, dan contoh dokumentasi | 11 + 26 + 1 lulus |
+| Tes unit, integrasi, dan contoh dokumentasi | 14 + 26 + 1 lulus |
+| Tes kekacauan: jaringan jahat, 100 jalur × 300 langkah | lulus |
+| Tes `fork` sungguhan (Unix) | lulus |
+| Model formal TLA+ lapisan record (`formal/`) | 1.722 keadaan, semua sifat terpenuhi |
 | Implementasi pembanding (OpenSSL), dua arah | lulus |
-| Uji mutasi (127 perubahan sengaja pada kode) | 93 tertangkap, 34 tidak bisa di-compile, 0 lolos |
+| Uji mutasi (155 perubahan sengaja pada kode) | 120 tertangkap, 34 tidak bisa di-compile, 1 tidak berlaku (kode khusus WebAssembly) |
 | Fuzzing `handshake` | 44.423 input, 0 crash |
 | Fuzzing `public_key` | 568.941 input, 0 crash |
 | Fuzzing `signature` | 299.285 input, 0 crash, 0 pemalsuan |
@@ -158,6 +191,9 @@ Terbuka, sudah didokumentasikan:
 Fuzzing `handshake` masih pendek (sekitar 100 detik). Belum diuji: kebocoran
 lewat waktu eksekusi (side channel), perangkat 32-bit, dan WebAssembly.
 
+Model formal hanya membuktikan sifat rancangan lapisan record dengan
+kriptografi yang dianggap sempurna. Ia bukan pembuktian kode Rust-nya.
+
 Menjalankan ulang:
 
     cargo test
@@ -165,3 +201,4 @@ Menjalankan ulang:
     python interop/interop.py target/debug/examples/interop
     cargo +nightly fuzz run record
     cargo mutants
+    cd formal && java -cp tla2tools.jar tlc2.TLC -config Guarded.cfg RecordLayer.tla

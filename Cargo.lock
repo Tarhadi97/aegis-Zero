@@ -21,6 +21,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom",
  "hkdf",
+ "libc",
  "ml-dsa",
  "ml-kem",
  "sha2",

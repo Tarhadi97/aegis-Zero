@@ -1203,7 +1203,10 @@ mod tests {
         let (mut client, _) = channel();
         client.sent_bytes = MAX_BYTES;
         assert_eq!(client.close(b"x"), Err(AegisError::SessionExhausted));
-        assert!(!client.sent_close, "refused close must not close the session");
+        assert!(
+            !client.sent_close,
+            "refused close must not close the session"
+        );
     }
 
     #[test]

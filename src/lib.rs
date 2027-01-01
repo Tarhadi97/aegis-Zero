@@ -120,6 +120,8 @@ pub const MAX_RECORDS: u64 = 1 << 24;
 /// Plaintext and `aad` bytes that one side may send before a new handshake is
 /// needed (256 GiB). Keeps the amount of data under one key small.
 pub const MAX_BYTES: u64 = 1 << 38;
+/// Maximum associated-data size accepted by record operations.
+pub const MAX_AAD_LEN: usize = 64 * 1024;
 /// Bytes that [`Session::seal`] adds to a plaintext (a type byte and two
 /// authentication tags).
 pub const RECORD_OVERHEAD: usize = 1 + 2 * TAG_LEN;
@@ -369,6 +371,7 @@ pub struct Session {
     receive: Direction,
     channel_binding: [u8; 32],
     sent_bytes: u64,
+    received_bytes: u64,
     sent_close: bool,
     peer_closed: bool,
 }
@@ -397,6 +400,7 @@ impl Session {
             receive,
             channel_binding,
             sent_bytes: 0,
+            received_bytes: 0,
             sent_close: false,
             peer_closed: false,
         }
@@ -445,6 +449,9 @@ impl Session {
         if plaintext.len() > MAX_PLAINTEXT_LEN {
             return Err(AegisError::MessageTooLarge);
         }
+        if aad.len() > MAX_AAD_LEN {
+            return Err(AegisError::MessageTooLarge);
+        }
         let sent_bytes = self
             .sent_bytes
             .saturating_add(plaintext.len() as u64)
@@ -465,7 +472,16 @@ impl Session {
     /// [`AegisError::Closed`], [`AegisError::SessionExhausted`] or
     /// [`AegisError::OperationFailed`].
     pub fn close(&mut self, aad: &[u8]) -> Result<Vec<u8>, AegisError> {
+        self.guard.check()?;
+        if aad.len() > MAX_AAD_LEN {
+            return Err(AegisError::MessageTooLarge);
+        }
+        let sent_bytes = self.sent_bytes.saturating_add(aad.len() as u64);
+        if sent_bytes > MAX_BYTES {
+            return Err(AegisError::SessionExhausted);
+        }
         let record = self.seal_record(RECORD_CLOSE, &[], aad, MAX_RECORDS)?;
+        self.sent_bytes = sent_bytes;
         self.sent_close = true;
         Ok(record)
     }
@@ -520,6 +536,9 @@ impl Session {
         if self.peer_closed {
             return Err(AegisError::Closed);
         }
+        if aad.len() > MAX_AAD_LEN {
+            return Err(AegisError::MessageTooLarge);
+        }
         if !(RECORD_OVERHEAD..=MAX_PLAINTEXT_LEN + RECORD_OVERHEAD).contains(&record.len()) {
             return Err(AegisError::InvalidInputLength);
         }
@@ -537,12 +556,20 @@ impl Session {
             .decrypt_in_place(&aes_nonce, aad, &mut *buffer)
             .map_err(|_| AegisError::IntegrityViolation)?;
         let message = match buffer.pop() {
-            Some(RECORD_DATA) => Some(buffer),
+            Some(RECORD_DATA) if counter < MAX_RECORDS - 1 => Some(buffer),
             Some(RECORD_CLOSE) if buffer.is_empty() => None,
             _ => return Err(AegisError::IntegrityViolation),
         };
+        let received_bytes = self.received_bytes
+            .checked_add(message.as_ref().map_or(0, |data| data.len()) as u64)
+            .and_then(|n| n.checked_add(aad.len() as u64))
+            .ok_or(AegisError::SessionExhausted)?;
+        if received_bytes > MAX_BYTES {
+            return Err(AegisError::SessionExhausted);
+        }
 
         self.receive.next = counter + 1;
+        self.received_bytes = received_bytes;
         self.peer_closed = message.is_none();
         Ok(message)
     }

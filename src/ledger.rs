@@ -189,4 +189,60 @@ mod tests {
         });
         assert_eq!(head, expected);
     }
+
+    #[test]
+    fn checkpoint_rejects_changed_missing_extra_and_wrong_log_events() {
+        let seed = IdentitySecretKey::generate_seed().expect("seed");
+        let signer = IdentitySecretKey::from_seed(&seed);
+        let mut log = Ledger::new(b"payments").expect("log");
+        log.append(b"created").expect("append");
+        log.append(b"settled").expect("append");
+        let checkpoint = log.checkpoint(&signer).expect("checkpoint");
+        let public = signer.public_key();
+
+        let verified = verify(
+            b"payments",
+            [b"created".as_slice(), b"settled".as_slice()],
+            &checkpoint,
+            &public,
+        )
+        .expect("verify");
+        assert_eq!(verified.len(), 2);
+        assert!(verify(b"payments", [b"created".as_slice()], &checkpoint, &public).is_err());
+        assert!(verify(
+            b"payments",
+            [
+                b"created".as_slice(),
+                b"settled".as_slice(),
+                b"extra".as_slice()
+            ],
+            &checkpoint,
+            &public
+        )
+        .is_err());
+        assert!(verify(
+            b"other-log",
+            [b"created".as_slice(), b"settled".as_slice()],
+            &checkpoint,
+            &public
+        )
+        .is_err());
+        assert!(verify(
+            b"payments",
+            [b"created".as_slice(), b"changed".as_slice()],
+            &checkpoint,
+            &public
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn ledger_enforces_event_and_name_bounds() {
+        assert!(Ledger::new(b"").is_err());
+        assert!(Ledger::new(&vec![b'x'; MAX_LOG_NAME_LEN + 1]).is_err());
+        let mut log = Ledger::new(b"bounded").expect("log");
+        assert!(log.append(&vec![b'x'; MAX_EVENT_LEN + 1]).is_err());
+        assert_eq!(log.len(), 0);
+        assert!(log.is_empty());
+    }
 }

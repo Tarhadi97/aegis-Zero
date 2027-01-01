@@ -165,3 +165,14 @@ Menjalankan ulang:
     python interop/interop.py target/debug/examples/interop
     cargo +nightly fuzz run record
     cargo mutants
+
+
+## Revisi penguatan sesi (1 Januari 2027)
+
+Pada cabang `security/harden-session-budgets-v1`, perubahan berikut diusulkan untuk protokol v5:
+
+* **H4 — Batas byte hanya diperiksa pengirim.** Ditambahkan akuntansi byte penerima dengan checked arithmetic; record yang melampaui batas tidak mengubah counter atau anggaran sesi.
+* **M9 — Nomor record penutup tidak dicadangkan di penerima.** Penerima kini menolak record data pada nomor terakhir dan hanya menerima record penutup kosong yang terautentikasi.
+* **M10 — Batas AAD tidak konsisten.** API membatasi AAD hingga 64 KiB pada seal/open/close. AAD penutup ikut dihitung ke anggaran byte kedua arah.
+
+Perubahan ini menjaga format wire v5, tetapi tetap memerlukan pengujian CI dan audit kriptografi independen. Ini bukan bukti kesiapan produksi.

@@ -6,8 +6,8 @@
 //! * Server authentication: Ed25519 + ML-DSA-87; both signatures must verify, and
 //!   they cover the client's fresh keys, so an old answer cannot be replayed.
 //! * Key derivation: HKDF-SHA-512 over the whole handshake, with key confirmation.
-//! * Records: AES-256-GCM inside XChaCha20-Poly1305, separate keys per direction
-//!   and counter nonces, so replayed or reordered records are rejected.
+//! * Records: AES-256-GCM with independent directional keys and monotonically
+//!   increasing 96-bit nonces, so replayed or reordered records are rejected.
 //!
 //! The client is **not** authenticated, and this code has **not** been
 //! independently audited.
@@ -27,7 +27,7 @@
 //! let mut client = pending.finish(&server_public, &server_hello, b"app-v1")?;
 //!
 //! let record = client.seal(b"hello", b"header")?;
-//! assert_eq!(server.open(&record, b"header")?, b"hello");
+//! assert_eq!(server.open(&record, b"header")?.as_slice(), b"hello");
 //! # Ok(())
 //! # }
 //! ```
@@ -44,26 +44,28 @@
     )
 )]
 
-use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
-use chacha20poly1305::{
+use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
-    XChaCha20Poly1305, XNonce,
+    Aes256Gcm, Nonce,
 };
+use chacha20::ChaCha20Rng;
 use ed25519_dalek::Signer as _;
 use getrandom::SysRng;
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use ml_dsa::{signature::Keypair as _, EncodedVerifyingKey, MlDsa87};
 use ml_kem::{
     kem::{Decapsulate, Encapsulate},
     ml_kem_1024::{DecapsulationKey, EncapsulationKey},
     KeyExport,
 };
+use rand_core::SeedableRng as _;
 use sha2::{Digest, Sha512};
 use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 const X25519_LEN: usize = 32;
 const MLKEM_PUBLIC_LEN: usize = 1568;
@@ -72,7 +74,9 @@ const ED25519_PUBLIC_LEN: usize = 32;
 const ED25519_SIGNATURE_LEN: usize = 64;
 const MLDSA_PUBLIC_LEN: usize = 2592;
 const MLDSA_SIGNATURE_LEN: usize = 4627;
-const CONFIRMATION_LEN: usize = 32;
+const CONFIRMATION_LEN: usize = 64;
+/// Maximum application context accepted during a handshake (1 KiB).
+pub const MAX_CONTEXT_LEN: usize = 1024;
 const SERVER_SHARE_LEN: usize = 1 + X25519_LEN + MLKEM_CIPHERTEXT_LEN;
 
 /// Length of [`IdentityPublicKey::to_bytes`].
@@ -86,15 +90,20 @@ pub const SERVER_HELLO_LEN: usize = SERVER_SHARE_LEN + SIGNATURE_LEN + CONFIRMAT
 /// Largest plaintext accepted by [`Session::seal`].
 pub const MAX_PLAINTEXT_LEN: usize = 16 * 1024 * 1024;
 /// Records that may be sent in each direction before a new handshake is needed.
-pub const MAX_RECORDS: u64 = 1 << 24;
-/// Bytes that [`Session::seal`] adds to a plaintext (two authentication tags).
-pub const RECORD_OVERHEAD: usize = 32;
+pub const MAX_RECORDS: u64 = 1 << 20;
+/// Maximum authenticated plaintext plus AAD processed per direction and session (1 GiB).
+pub const MAX_BYTES_PER_DIRECTION: u64 = 1 << 30;
+/// Maximum associated data accepted for one record (64 KiB).
+pub const MAX_AAD_LEN: usize = 64 * 1024;
+/// Bytes that [`Session::seal`] adds to a plaintext (one authentication tag).
+pub const RECORD_OVERHEAD: usize = 16;
 
 // Domain labels keep a value made for one purpose from being accepted for another.
 // They must not contain a zero byte (see `prefixed`).
-const DOMAIN_MESSAGE: &[u8] = b"AEGIS-ZERO v3 signed message";
-const DOMAIN_SERVER_HELLO: &[u8] = b"AEGIS-ZERO v3 server hello";
-const DOMAIN_KEY_SCHEDULE: &[u8] = b"AEGIS-ZERO v3 key schedule";
+const DOMAIN_MESSAGE: &[u8] = b"AEGIS-ZERO v4 signed message";
+const DOMAIN_SERVER_HELLO: &[u8] = b"AEGIS-ZERO v4 server hello";
+const DOMAIN_KEY_SCHEDULE: &[u8] = b"AEGIS-ZERO v4 key schedule";
+const DOMAIN_CONFIRMATION: &[u8] = b"AEGIS-ZERO v4 server key confirmation";
 
 /// Everything that can go wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +125,7 @@ pub enum AegisError {
     OperationFailed,
     /// The plaintext is longer than [`MAX_PLAINTEXT_LEN`].
     MessageTooLarge,
-    /// [`MAX_RECORDS`] were used; start a new handshake.
+    /// The per-direction record or byte budget has been exhausted.
     SessionExhausted,
 }
 
@@ -131,7 +140,7 @@ impl core::fmt::Display for AegisError {
             Self::IntegrityViolation => "integrity check failed",
             Self::OperationFailed => "cryptographic operation failed",
             Self::MessageTooLarge => "message too large",
-            Self::SessionExhausted => "session used up",
+            Self::SessionExhausted => "session usage limit reached",
         })
     }
 }
@@ -289,23 +298,20 @@ impl IdentityPublicKey {
 /// Keys and record counter for one direction. Erased when dropped.
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Direction {
-    aes_key: [u8; 32],
-    chacha_key: [u8; 32],
+    aead_key: [u8; 32],
     next: u64,
+    bytes_used: u64,
 }
 
-/// Each (key, counter) pair is used once, so the counter is a safe nonce.
-fn nonces(counter: u64) -> (AesNonce<aes_gcm::aead::consts::U12>, XNonce) {
-    let mut aes = [0u8; 12];
-    let mut chacha = [0u8; 24];
-    aes.split_at_mut(4)
+/// A 96-bit GCM nonce: four zero bytes followed by a big-endian record counter.
+/// Each direction has an independent key, and the counter never repeats.
+fn record_nonce(counter: u64) -> Nonce<aes_gcm::aead::consts::U12> {
+    let mut bytes = [0u8; 12];
+    bytes
+        .split_at_mut(4)
         .1
         .copy_from_slice(&counter.to_be_bytes());
-    chacha
-        .split_at_mut(16)
-        .1
-        .copy_from_slice(&counter.to_be_bytes());
-    (aes.into(), chacha.into())
+    bytes.into()
 }
 
 /// One end of an established channel.
@@ -313,6 +319,7 @@ fn nonces(counter: u64) -> (AesNonce<aes_gcm::aead::consts::U12>, XNonce) {
 /// Records must arrive complete and in order, as they do over TCP. A dropped
 /// record breaks the channel. Cutting off the *last* records is not detected, so
 /// the application should send its own end-of-stream message.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct Session {
     send: Direction,
     receive: Direction,
@@ -332,60 +339,89 @@ impl Session {
     /// Encrypts and authenticates one record. `aad` is authenticated but not encrypted.
     ///
     /// # Errors
-    /// [`AegisError::MessageTooLarge`], [`AegisError::SessionExhausted`] or
-    /// [`AegisError::OperationFailed`].
+    /// [`AegisError::MessageTooLarge`], [`AegisError::InvalidInputLength`],
+    /// [`AegisError::SessionExhausted`] or [`AegisError::OperationFailed`].
+    ///
+    /// The send counter and byte budget are consumed before encryption. If this
+    /// method returns an error after validation, discard this session and start
+    /// a new handshake; do not retry with the same session.
     pub fn seal(&mut self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
         if plaintext.len() > MAX_PLAINTEXT_LEN {
             return Err(AegisError::MessageTooLarge);
+        }
+        if aad.len() > MAX_AAD_LEN {
+            return Err(AegisError::InvalidInputLength);
         }
         let counter = self.send.next;
         if counter >= MAX_RECORDS {
             return Err(AegisError::SessionExhausted);
         }
-        // Use up the number first: no failure below may ever lead to a reused nonce.
-        self.send.next = counter + 1;
+        let record_bytes = u64::try_from(plaintext.len())
+            .map_err(|_| AegisError::InvalidInputLength)?
+            .checked_add(u64::try_from(aad.len()).map_err(|_| AegisError::InvalidInputLength)?)
+            .ok_or(AegisError::SessionExhausted)?;
+        let new_bytes = self
+            .send
+            .bytes_used
+            .checked_add(record_bytes)
+            .filter(|total| *total <= MAX_BYTES_PER_DIRECTION)
+            .ok_or(AegisError::SessionExhausted)?;
 
-        let (aes_nonce, chacha_nonce) = nonces(counter);
-        let inner = Aes256Gcm::new((&self.send.aes_key).into())
+        // Consume the nonce and usage budget before encryption: after any
+        // cryptographic failure the caller must discard this session.
+        self.send.next = counter + 1;
+        self.send.bytes_used = new_bytes;
+
+        let nonce = record_nonce(counter);
+        Aes256Gcm::new((&self.send.aead_key).into())
             .encrypt(
-                &aes_nonce,
+                &nonce,
                 Payload {
                     msg: plaintext,
                     aad,
                 },
             )
-            .map_err(|_| AegisError::OperationFailed)?;
-        XChaCha20Poly1305::new((&self.send.chacha_key).into())
-            .encrypt(&chacha_nonce, Payload { msg: &inner, aad })
             .map_err(|_| AegisError::OperationFailed)
     }
 
     /// Verifies and decrypts the next record from the peer.
     ///
-    /// A rejected record does not advance the counter.
+    /// The returned plaintext is zeroized when dropped. A rejected record does
+    /// not advance the counter.
     ///
     /// # Errors
     /// [`AegisError::InvalidInputLength`], [`AegisError::SessionExhausted`] or
     /// [`AegisError::IntegrityViolation`].
-    pub fn open(&mut self, record: &[u8], aad: &[u8]) -> Result<Vec<u8>, AegisError> {
-        if !(RECORD_OVERHEAD..=MAX_PLAINTEXT_LEN + RECORD_OVERHEAD).contains(&record.len()) {
+    pub fn open(&mut self, record: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, AegisError> {
+        if !(RECORD_OVERHEAD..=MAX_PLAINTEXT_LEN + RECORD_OVERHEAD).contains(&record.len())
+            || aad.len() > MAX_AAD_LEN
+        {
             return Err(AegisError::InvalidInputLength);
         }
         let counter = self.receive.next;
         if counter >= MAX_RECORDS {
             return Err(AegisError::SessionExhausted);
         }
+        let plaintext_len = record.len() - RECORD_OVERHEAD;
+        let record_bytes = u64::try_from(plaintext_len)
+            .map_err(|_| AegisError::InvalidInputLength)?
+            .checked_add(u64::try_from(aad.len()).map_err(|_| AegisError::InvalidInputLength)?)
+            .ok_or(AegisError::SessionExhausted)?;
+        let new_bytes = self
+            .receive
+            .bytes_used
+            .checked_add(record_bytes)
+            .filter(|total| *total <= MAX_BYTES_PER_DIRECTION)
+            .ok_or(AegisError::SessionExhausted)?;
 
-        let (aes_nonce, chacha_nonce) = nonces(counter);
-        let inner = XChaCha20Poly1305::new((&self.receive.chacha_key).into())
-            .decrypt(&chacha_nonce, Payload { msg: record, aad })
-            .map_err(|_| AegisError::IntegrityViolation)?;
-        let plaintext = Aes256Gcm::new((&self.receive.aes_key).into())
-            .decrypt(&aes_nonce, Payload { msg: &inner, aad })
+        let nonce = record_nonce(counter);
+        let plaintext = Aes256Gcm::new((&self.receive.aead_key).into())
+            .decrypt(&nonce, Payload { msg: record, aad })
             .map_err(|_| AegisError::IntegrityViolation)?;
 
         self.receive.next = counter + 1;
-        Ok(plaintext)
+        self.receive.bytes_used = new_bytes;
+        Ok(Zeroizing::new(plaintext))
     }
 }
 
@@ -419,25 +455,33 @@ fn key_schedule(
         hkdf.expand_multi_info(&[label, transcript], output)
             .map_err(|_| AegisError::OperationFailed)
     };
-    let direction = |aes_label: &[u8], chacha_label: &[u8]| {
+    let direction = |label: &[u8]| {
         let mut direction = Direction {
-            aes_key: [0; 32],
-            chacha_key: [0; 32],
+            aead_key: [0; 32],
             next: 0,
+            bytes_used: 0,
         };
-        expand(aes_label, &mut direction.aes_key)?;
-        expand(chacha_label, &mut direction.chacha_key)?;
+        expand(label, &mut direction.aead_key)?;
         Ok::<_, AegisError>(direction)
     };
 
+    // Never transmit a confirmation key. Send only an HMAC over the transcript.
+    let mut confirmation_key = Zeroizing::new([0; 32]);
+    expand(b"server confirmation key", &mut confirmation_key)?;
+    let mut mac = Hmac::<Sha512>::new_from_slice(confirmation_key.as_slice())
+        .map_err(|_| AegisError::OperationFailed)?;
+    mac.update(DOMAIN_CONFIRMATION);
+    mac.update(transcript);
+    let confirmation_tag = mac.finalize().into_bytes();
     let mut confirmation = [0; CONFIRMATION_LEN];
-    expand(b"server confirmation", &mut confirmation)?;
+    confirmation.copy_from_slice(&confirmation_tag);
+
     let mut channel_binding = [0; 32];
     expand(b"channel binding", &mut channel_binding)?;
 
     Ok(Schedule {
-        client_to_server: direction(b"client>server AES-256-GCM", b"client>server XChaCha20")?,
-        server_to_client: direction(b"server>client AES-256-GCM", b"server>client XChaCha20")?,
+        client_to_server: direction(b"client>server AES-256-GCM")?,
+        server_to_client: direction(b"server>client AES-256-GCM")?,
         confirmation,
         channel_binding,
     })
@@ -503,6 +547,9 @@ impl ClientHandshake {
         server_hello: &[u8],
         context: &[u8],
     ) -> Result<Session, AegisError> {
+        if context.len() > MAX_CONTEXT_LEN {
+            return Err(AegisError::InvalidInputLength);
+        }
         let body = message_body(server_hello, SERVER_HELLO_LEN)?;
         let (share, rest) = server_hello.split_at(SERVER_SHARE_LEN);
         let (signature, confirmation) = rest.split_at(SIGNATURE_LEN);
@@ -540,6 +587,21 @@ impl ClientHandshake {
     }
 }
 
+/// Seeds a zeroizing `ChaCha20` CSPRNG from a fallible entropy source before use.
+///
+/// The operation is never invoked if entropy acquisition fails.
+fn with_seeded_rng<R, T>(
+    source: &mut R,
+    operation: impl FnOnce(&mut ChaCha20Rng) -> T,
+) -> Result<T, AegisError>
+where
+    R: rand_core::TryRng + ?Sized,
+{
+    let mut rng =
+        ChaCha20Rng::try_from_rng(source).map_err(|_| AegisError::RandomnessUnavailable)?;
+    Ok(operation(&mut rng))
+}
+
 /// Answers a client's first message with the server's channel and the signed reply
 /// to send back. The server keeps no other handshake state.
 ///
@@ -550,14 +612,14 @@ impl ClientHandshake {
 /// # Errors
 /// [`AegisError`] for malformed input or a failed operation.
 ///
-/// # Panics
-/// Panics if the operating system cannot supply randomness during ML-KEM
-/// encapsulation.
 pub fn server_handshake(
     identity: &IdentitySecretKey,
     client_hello: &[u8],
     context: &[u8],
 ) -> Result<(Session, Vec<u8>), AegisError> {
+    if context.len() > MAX_CONTEXT_LEN {
+        return Err(AegisError::InvalidInputLength);
+    }
     let (classical_public, rest) = message_body(client_hello, CLIENT_HELLO_LEN)?
         .split_first_chunk::<X25519_LEN>()
         .ok_or(AegisError::InvalidInputLength)?;
@@ -572,7 +634,10 @@ pub fn server_handshake(
     if !classical_shared.was_contributory() {
         return Err(AegisError::InvalidPublicKey);
     }
-    let (ciphertext, quantum_shared) = quantum_public.encapsulate();
+    let mut system_rng = SysRng;
+    let (ciphertext, quantum_shared) = with_seeded_rng(&mut system_rng, |rng| {
+        quantum_public.encapsulate_with_rng(rng)
+    })?;
     let quantum_shared = Zeroizing::new(quantum_shared);
 
     let mut hello = Vec::with_capacity(SERVER_HELLO_LEN);
@@ -615,18 +680,44 @@ mod tests {
     }
 
     #[test]
+    fn mlkem_entropy_failure_returns_error_without_running_encapsulation() {
+        struct FailingRng;
+
+        impl rand_core::TryRng for FailingRng {
+            type Error = std::io::Error;
+
+            fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+                Err(std::io::Error::other("injected entropy failure"))
+            }
+
+            fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+                Err(std::io::Error::other("injected entropy failure"))
+            }
+
+            fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), Self::Error> {
+                Err(std::io::Error::other("injected entropy failure"))
+            }
+        }
+
+        let mut source = FailingRng;
+        let mut operation_called = false;
+        let result = with_seeded_rng(&mut source, |_| {
+            operation_called = true;
+        });
+
+        assert_eq!(result, Err(AegisError::RandomnessUnavailable));
+        assert!(!operation_called, "ML-KEM must not run with failed entropy");
+    }
+
+    #[test]
     fn each_direction_has_its_own_keys() {
         let (client, server) = channel();
-        assert_eq!(client.send.aes_key, server.receive.aes_key);
-        assert_eq!(client.send.chacha_key, server.receive.chacha_key);
-        assert_eq!(client.receive.aes_key, server.send.aes_key);
-        assert_eq!(client.receive.chacha_key, server.send.chacha_key);
+        assert_eq!(client.send.aead_key, server.receive.aead_key);
+        assert_eq!(client.receive.aead_key, server.send.aead_key);
 
         let keys = [
-            client.send.aes_key,
-            client.send.chacha_key,
-            client.receive.aes_key,
-            client.receive.chacha_key,
+            client.send.aead_key,
+            client.receive.aead_key,
             client.channel_binding,
         ];
         for (i, key) in keys.iter().enumerate() {
@@ -641,7 +732,7 @@ mod tests {
         server.receive.next = MAX_RECORDS - 1;
 
         let record = client.seal(b"last", b"").expect("last record");
-        assert_eq!(server.open(&record, b"").expect("open"), b"last");
+        assert_eq!(server.open(&record, b"").expect("open").as_slice(), b"last");
         assert_eq!(
             client.seal(b"over", b"").err(),
             Some(AegisError::SessionExhausted)
@@ -650,6 +741,109 @@ mod tests {
             server.open(&record, b"").err(),
             Some(AegisError::SessionExhausted)
         );
+    }
+
+    #[test]
+    fn record_aad_is_bounded() {
+        let (mut client, mut server) = channel();
+        let oversized_aad = vec![0u8; MAX_AAD_LEN + 1];
+        assert_eq!(
+            client.seal(b"payload", &oversized_aad).err(),
+            Some(AegisError::InvalidInputLength)
+        );
+
+        let record = client.seal(b"payload", b"").expect("seal");
+        assert_eq!(
+            server.open(&record, &oversized_aad).err(),
+            Some(AegisError::InvalidInputLength)
+        );
+    }
+
+    #[test]
+    fn per_direction_gcm_usage_budget_is_enforced() {
+        let (mut client, mut server) = channel();
+        client.send.bytes_used = MAX_BYTES_PER_DIRECTION;
+        assert_eq!(
+            client.seal(b"one more byte", b"").err(),
+            Some(AegisError::SessionExhausted)
+        );
+        client.send.bytes_used = 0;
+
+        let record = client.seal(b"payload", b"").expect("seal");
+        server.receive.bytes_used = MAX_BYTES_PER_DIRECTION;
+        assert_eq!(
+            server.open(&record, b"").err(),
+            Some(AegisError::SessionExhausted)
+        );
+    }
+
+    #[test]
+    fn transcript_length_prefix_prevents_ambiguous_partitioning() {
+        let left = transcript_hash(&[b"ab", b"c"]);
+        let right = transcript_hash(&[b"a", b"bc"]);
+        let reordered = transcript_hash(&[b"c", b"ab"]);
+
+        assert_ne!(left, right);
+        assert_ne!(left, reordered);
+    }
+
+    #[test]
+    fn record_nonce_is_unique_at_counter_boundaries() {
+        let zero = record_nonce(0);
+        let one = record_nonce(1);
+        let maximum = record_nonce(u64::MAX);
+
+        assert_ne!(zero, one);
+        assert_ne!(one, maximum);
+        assert_ne!(zero, maximum);
+        assert_eq!(zero.as_slice(), &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(one.as_slice(), &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            maximum.as_slice(),
+            &[0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn byte_budget_accepts_exact_limit_and_rejects_next_byte() {
+        let (mut client, mut server) = channel();
+        let payload = b"exact-boundary";
+        let aad = b"metadata";
+        let used_before = MAX_BYTES_PER_DIRECTION - payload.len() as u64 - aad.len() as u64;
+        client.send.bytes_used = used_before;
+        server.receive.bytes_used = used_before;
+
+        let record = client.seal(payload, aad).expect("exact byte budget");
+        assert_eq!(
+            server
+                .open(&record, aad)
+                .expect("peer exact byte budget")
+                .as_slice(),
+            payload
+        );
+        assert_eq!(client.send.bytes_used, MAX_BYTES_PER_DIRECTION);
+        assert_eq!(server.receive.bytes_used, MAX_BYTES_PER_DIRECTION);
+
+        assert_eq!(
+            client.seal(b"x", b"").err(),
+            Some(AegisError::SessionExhausted)
+        );
+    }
+
+    #[test]
+    fn rejected_oversized_aad_does_not_consume_send_sequence() {
+        let (mut client, _) = channel();
+        let oversized = vec![0; MAX_AAD_LEN + 1];
+
+        assert_eq!(
+            client.seal(b"payload", &oversized).err(),
+            Some(AegisError::InvalidInputLength)
+        );
+        assert_eq!(client.send.next, 0);
+        assert_eq!(client.send.bytes_used, 0);
+
+        assert!(client.seal(b"payload", b"").is_ok());
+        assert_eq!(client.send.next, 1);
     }
 
     #[test]

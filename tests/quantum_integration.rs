@@ -32,11 +32,11 @@ fn messages_flow_in_both_directions() {
     for message in [&b""[..], b"satu", b"RAHASIA: kode otorisasi"] {
         let record = client.seal(message, AAD).expect("seal");
         assert_eq!(record.len(), message.len() + RECORD_OVERHEAD);
-        assert_eq!(server.open(&record, AAD).expect("open"), message);
+        assert_eq!(server.open(&record, AAD).expect("open").as_slice(), message);
 
         let reply = server.seal(message, AAD).expect("seal");
         assert_ne!(reply, record, "each direction must use its own keys");
-        assert_eq!(client.open(&reply, AAD).expect("open"), message);
+        assert_eq!(client.open(&reply, AAD).expect("open").as_slice(), message);
     }
 }
 
@@ -49,17 +49,17 @@ fn every_modified_byte_is_rejected() {
         let mut bad = record.clone();
         bad[i] ^= 0x01;
         assert_eq!(
-            server.open(&bad, AAD),
-            Err(AegisError::IntegrityViolation),
+            server.open(&bad, AAD).err(),
+            Some(AegisError::IntegrityViolation),
             "byte {i}"
         );
     }
     assert_eq!(
-        server.open(&record, b"header-lain"),
-        Err(AegisError::IntegrityViolation)
+        server.open(&record, b"header-lain").err(),
+        Some(AegisError::IntegrityViolation)
     );
     // Rejected records must not knock the channel out of step.
-    assert_eq!(server.open(&record, AAD).expect("open"), b"data");
+    assert_eq!(server.open(&record, AAD).expect("open").as_slice(), b"data");
 }
 
 #[test]
@@ -70,19 +70,19 @@ fn replay_reorder_and_reflection_are_rejected() {
 
     // Reflection: a client's own record sent back to it.
     assert_eq!(
-        client.open(&first, AAD),
-        Err(AegisError::IntegrityViolation)
+        client.open(&first, AAD).err(),
+        Some(AegisError::IntegrityViolation)
     );
     // Reordering.
     assert_eq!(
-        server.open(&second, AAD),
-        Err(AegisError::IntegrityViolation)
+        server.open(&second, AAD).err(),
+        Some(AegisError::IntegrityViolation)
     );
     server.open(&first, AAD).expect("first");
     // Replay.
     assert_eq!(
-        server.open(&first, AAD),
-        Err(AegisError::IntegrityViolation)
+        server.open(&first, AAD).err(),
+        Some(AegisError::IntegrityViolation)
     );
     server.open(&second, AAD).expect("second");
 }
@@ -119,7 +119,7 @@ fn an_old_server_hello_cannot_be_replayed() {
 fn modified_server_hello_is_rejected() {
     let identity = identity();
     let public = identity.public_key();
-    let confirmation_at = SERVER_HELLO_LEN - 32;
+    let confirmation_at = SERVER_HELLO_LEN - 64;
     let signature_at = confirmation_at - SIGNATURE_LEN;
 
     // Runs a fresh handshake and damages the server's answer on the way.
@@ -209,13 +209,33 @@ fn malformed_input_is_rejected() {
     let (_, mut server) = channel(&identity);
     for length in [0, 1, RECORD_OVERHEAD - 1] {
         assert_eq!(
-            server.open(&vec![0; length], AAD),
-            Err(AegisError::InvalidInputLength)
+            server.open(&vec![0; length], AAD).err(),
+            Some(AegisError::InvalidInputLength)
         );
     }
     assert_eq!(
-        server.open(&[0; RECORD_OVERHEAD], AAD),
-        Err(AegisError::IntegrityViolation)
+        server.open(&[0; RECORD_OVERHEAD], AAD).err(),
+        Some(AegisError::IntegrityViolation)
+    );
+}
+
+#[test]
+fn oversized_handshake_context_is_rejected_before_crypto() {
+    let identity = identity();
+    let (pending, client_hello) = ClientHandshake::start().expect("start");
+    let oversized = vec![b'x'; 1025];
+
+    assert_eq!(
+        server_handshake(&identity, &client_hello, &oversized).err(),
+        Some(AegisError::InvalidInputLength)
+    );
+
+    let (_, valid_reply) = server_handshake(&identity, &client_hello, CONTEXT).expect("server");
+    assert_eq!(
+        pending
+            .finish(&identity.public_key(), &valid_reply, &oversized)
+            .err(),
+        Some(AegisError::InvalidInputLength)
     );
 }
 
@@ -228,8 +248,10 @@ fn oversized_messages_are_refused() {
         Err(AegisError::MessageTooLarge)
     );
     assert_eq!(
-        server.open(&vec![0; MAX_PLAINTEXT_LEN + RECORD_OVERHEAD + 1], AAD),
-        Err(AegisError::InvalidInputLength)
+        server
+            .open(&vec![0; MAX_PLAINTEXT_LEN + RECORD_OVERHEAD + 1], AAD)
+            .err(),
+        Some(AegisError::InvalidInputLength)
     );
 }
 
@@ -280,5 +302,83 @@ fn identity_keys_can_be_stored_and_reloaded() {
     assert_eq!(
         IdentityPublicKey::from_bytes(&bytes[..100]).err(),
         Some(AegisError::InvalidInputLength)
+    );
+}
+
+#[test]
+fn aad_exact_limit_is_accepted_and_limit_plus_one_is_rejected() {
+    use aegis_zero::MAX_AAD_LEN;
+
+    let (mut client, mut server) = channel(&identity());
+    let boundary_aad = vec![0x5a; MAX_AAD_LEN];
+    let record = client
+        .seal(b"boundary", &boundary_aad)
+        .expect("exact AAD limit");
+    assert_eq!(
+        server
+            .open(&record, &boundary_aad)
+            .expect("open at exact AAD limit")
+            .as_slice(),
+        b"boundary"
+    );
+
+    let oversized_aad = vec![0x5a; MAX_AAD_LEN + 1];
+    assert_eq!(
+        client.seal(b"rejected", &oversized_aad).err(),
+        Some(AegisError::InvalidInputLength)
+    );
+}
+
+#[test]
+fn empty_plaintext_is_valid_but_still_authenticated() {
+    let (mut client, mut server) = channel(&identity());
+    let record = client.seal(b"", AAD).expect("seal empty plaintext");
+    assert_eq!(record.len(), RECORD_OVERHEAD);
+    assert_eq!(
+        server
+            .open(&record, AAD)
+            .expect("open empty plaintext")
+            .as_slice(),
+        b""
+    );
+
+    let next = client.seal(b"next", AAD).expect("next record");
+    let mut tampered = next.clone();
+    tampered[0] ^= 0x80;
+    assert_eq!(
+        server.open(&tampered, AAD).err(),
+        Some(AegisError::IntegrityViolation)
+    );
+    assert_eq!(
+        server
+            .open(&next, AAD)
+            .expect("valid record after rejection")
+            .as_slice(),
+        b"next"
+    );
+}
+
+#[test]
+fn record_length_and_aad_are_both_bound_to_authentication() {
+    let (mut client, mut server) = channel(&identity());
+    let record = client.seal(b"immutable payload", AAD).expect("seal");
+
+    assert_eq!(
+        server.open(&record, b"different aad").err(),
+        Some(AegisError::IntegrityViolation)
+    );
+
+    let mut truncated = record.clone();
+    truncated.pop();
+    assert_eq!(
+        server.open(&truncated, AAD).err(),
+        Some(AegisError::IntegrityViolation)
+    );
+    assert_eq!(
+        server
+            .open(&record, AAD)
+            .expect("valid after invalid records")
+            .as_slice(),
+        b"immutable payload"
     );
 }

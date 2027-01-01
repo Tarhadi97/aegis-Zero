@@ -1,0 +1,26 @@
+[package]
+name = "aegis-zero-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aegis-zero = { path = ".." }
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "identity_key"
+path = "fuzz_targets/identity_key.rs"
+test = false
+doc = false
+bench = false

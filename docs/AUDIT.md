@@ -1,5 +1,8 @@
 # Laporan audit aegis-Zero
 
+> Modul `vault` dan `ledger` ditambahkan setelah audit ini dan **belum diaudit**.
+> Lihat [VAULT.md](VAULT.md).
+
 Tanggal: 31 Desember 2026 – 1 Januari 2027.
 Yang diperiksa: kode lama di `main` (commit `6f6b13d`) dan penulisan ulangnya
 (protokol versi 5).

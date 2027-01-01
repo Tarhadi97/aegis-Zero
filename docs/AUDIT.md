@@ -94,9 +94,8 @@ Siapa pun bisa memaksa server bekerja sekitar 0,6–0,8 ms CPU per permintaan
 (kira-kira 1.200 per detik menghabiskan satu inti).
 *Saran:* aplikasi wajib membatasi laju dan jumlah sambungan.
 
-**M6. Menggandakan proses membocorkan data.** *Terbuka, didokumentasikan.*
-Setelah `fork` atau salinan mesin virtual, dua proses memakai nonce yang sama.
-*Saran:* jangan pernah menggandakan proses yang memegang sesi.
+**M6. Menggandakan proses membocorkan data.** *Diperkeras sebagian; validasi fork nyata masih diperlukan.*
+`Session` kini menyimpan PID saat dibuat dan `seal`/`open` menolak sesi bila PID proses berubah (`SessionInvalidatedByFork`). Tes regresi mensimulasikan perubahan PID secara deterministik. Ini mencegah penggunaan sesi oleh child setelah `fork` pada sistem yang memberikan PID berbeda, tetapi belum merupakan uji integrasi `fork()` nyata dan tidak mendeteksi snapshot/clone VM yang mempertahankan PID. `Direction` sudah memakai `Zeroize + ZeroizeOnDrop`; belum ada tipe bernama `SessionKeys`, `RatchetState`, atau `HandshakeState` pada implementasi ini. **JANGAN fork proses yang memegang sesi.**
 
 **M7. Kunci identitas tidak bisa dicabut.** *Terbuka.*
 Kalau kunci server bocor, klien tetap percaya sampai aplikasinya diganti

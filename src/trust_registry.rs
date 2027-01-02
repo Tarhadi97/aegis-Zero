@@ -147,7 +147,9 @@ impl TrustRegistrySnapshot {
         let generation = read_u64(bytes, &mut cursor)?;
         let count = usize::try_from(read_u32(bytes, &mut cursor)?)
             .map_err(|_| TrustRegistryError::SizeLimitExceeded)?;
-        if count > MAX_TRUST_ENTRIES { return Err(TrustRegistryError::SizeLimitExceeded); }
+        if count > MAX_TRUST_ENTRIES {
+            return Err(TrustRegistryError::SizeLimitExceeded);
+        }
         let min_entry = ENTRY_HEADER_LEN
             .checked_add(IDENTITY_PUBLIC_KEY_LEN)
             .ok_or(TrustRegistryError::SizeLimitExceeded)?;
@@ -158,7 +160,9 @@ impl TrustRegistrySnapshot {
         let minimum_total = count
             .checked_mul(min_entry)
             .ok_or(TrustRegistryError::SizeLimitExceeded)?;
-        if remaining < minimum_total { return Err(TrustRegistryError::InvalidLength); }
+        if remaining < minimum_total {
+            return Err(TrustRegistryError::InvalidLength);
+        }
 
         let mut entries = Vec::with_capacity(count);
         let mut previous: Option<IdentityKeyId> = None;
@@ -188,11 +192,21 @@ impl TrustRegistrySnapshot {
             if IdentityKeyId::from_public_key(&public_key) != key_id {
                 return Err(TrustRegistryError::InvalidKey);
             }
-            entries.push(TrustRegistryEntry { key_id, state, public_key });
+            entries.push(TrustRegistryEntry {
+                key_id,
+                state,
+                public_key,
+            });
             previous = Some(key_id);
         }
-        if cursor != bytes.len() { return Err(TrustRegistryError::InvalidLength); }
-        Ok(Self { registry_id, generation, entries })
+        if cursor != bytes.len() {
+            return Err(TrustRegistryError::InvalidLength);
+        }
+        Ok(Self {
+            registry_id,
+            generation,
+            entries,
+        })
     }
 
     /// Returns the application-configured 32-byte registry identifier.
@@ -207,7 +221,9 @@ impl TrustRegistrySnapshot {
     }
     /// Returns validated entries in canonical key-ID order.
     #[must_use]
-    pub fn entries(&self) -> &[TrustRegistryEntry] { &self.entries }
+    pub fn entries(&self) -> &[TrustRegistryEntry] {
+        &self.entries
+    }
     /// Returns an active key; unknown and revoked identifiers both return None.
     #[must_use]
     pub fn lookup(&self, key_id: &IdentityKeyId) -> Option<&IdentityPublicKey> {
@@ -229,7 +245,9 @@ fn take<'a>(
     let end = cursor
         .checked_add(length)
         .ok_or(TrustRegistryError::InvalidLength)?;
-    let part = bytes.get(*cursor..end).ok_or(TrustRegistryError::InvalidLength)?;
+    let part = bytes
+        .get(*cursor..end)
+        .ok_or(TrustRegistryError::InvalidLength)?;
     *cursor = end;
     Ok(part)
 }
@@ -277,56 +295,91 @@ mod tests {
 
     #[test]
     fn parses_valid_snapshot_and_only_returns_active_key() {
-        let bytes = body(&[(TrustEntryState::Active, [1; 64]), (TrustEntryState::Revoked, [2; 64])]);
+        let bytes = body(&[
+            (TrustEntryState::Active, [1; 64]),
+            (TrustEntryState::Revoked, [2; 64]),
+        ]);
         let snapshot = TrustRegistrySnapshot::parse(&bytes).expect("valid");
         assert_eq!(snapshot.registry_id(), &[9; 32]);
         assert_eq!(snapshot.generation(), 4);
         assert_eq!(snapshot.entries().len(), 2);
-        assert!(snapshot.lookup(&IdentitySecretKey::from_seed(&[1; 64]).public_key().key_id()).is_some());
-        assert!(snapshot.lookup(&IdentitySecretKey::from_seed(&[2; 64]).public_key().key_id()).is_none());
+        assert!(snapshot
+            .lookup(&IdentitySecretKey::from_seed(&[1; 64]).public_key().key_id())
+            .is_some());
+        assert!(snapshot
+            .lookup(&IdentitySecretKey::from_seed(&[2; 64]).public_key().key_id())
+            .is_none());
     }
 
     #[test]
     fn rejects_truncation_and_trailing_bytes() {
         let bytes = body(&[(TrustEntryState::Active, [1; 64])]);
-        assert!(matches!(TrustRegistrySnapshot::parse(&bytes[..bytes.len()-1]), Err(TrustRegistryError::InvalidLength)));
+        assert!(matches!(
+            TrustRegistrySnapshot::parse(&bytes[..bytes.len() - 1]),
+            Err(TrustRegistryError::InvalidLength)
+        ));
         let mut extra = bytes;
         extra.push(0);
-        assert!(matches!(TrustRegistrySnapshot::parse(&extra), Err(TrustRegistryError::InvalidLength)));
+        assert!(matches!(
+            TrustRegistrySnapshot::parse(&extra),
+            Err(TrustRegistryError::InvalidLength)
+        ));
     }
 
     #[test]
     fn rejects_bad_magic_and_version() {
         let mut bytes = body(&[]);
         bytes[0] = b'X';
-        assert!(matches!(TrustRegistrySnapshot::parse(&bytes), Err(TrustRegistryError::UnsupportedFormat)));
+        assert!(matches!(
+            TrustRegistrySnapshot::parse(&bytes),
+            Err(TrustRegistryError::UnsupportedFormat)
+        ));
         bytes[0..4].copy_from_slice(SNAPSHOT_MAGIC);
         bytes[4] = 2;
-        assert!(matches!(TrustRegistrySnapshot::parse(&bytes), Err(TrustRegistryError::UnsupportedFormat)));
+        assert!(matches!(
+            TrustRegistrySnapshot::parse(&bytes),
+            Err(TrustRegistryError::UnsupportedFormat)
+        ));
     }
 
     #[test]
     fn rejects_count_limit_before_allocating_entries() {
         let mut bytes = body(&[]);
-        bytes[45..49].copy_from_slice(&u32::try_from(MAX_TRUST_ENTRIES+1).expect("small").to_be_bytes());
-        assert!(matches!(TrustRegistrySnapshot::parse(&bytes), Err(TrustRegistryError::SizeLimitExceeded)));
+        bytes[45..49].copy_from_slice(
+            &u32::try_from(MAX_TRUST_ENTRIES + 1)
+                .expect("small")
+                .to_be_bytes(),
+        );
+        assert!(matches!(
+            TrustRegistrySnapshot::parse(&bytes),
+            Err(TrustRegistryError::SizeLimitExceeded)
+        ));
     }
 
     #[test]
     fn rejects_unknown_state_and_wrong_key_length() {
         let mut bytes = body(&[(TrustEntryState::Active, [1; 64])]);
-        bytes[HEADER_LEN+32] = 3;
-        assert!(matches!(TrustRegistrySnapshot::parse(&bytes), Err(TrustRegistryError::InvalidEntryState)));
+        bytes[HEADER_LEN + 32] = 3;
+        assert!(matches!(
+            TrustRegistrySnapshot::parse(&bytes),
+            Err(TrustRegistryError::InvalidEntryState)
+        ));
         let mut bytes = body(&[(TrustEntryState::Active, [1; 64])]);
-        let at = HEADER_LEN+33;
-        bytes[at..at+4].copy_from_slice(&1_u32.to_be_bytes());
-        assert!(matches!(TrustRegistrySnapshot::parse(&bytes), Err(TrustRegistryError::InvalidLength)));
+        let at = HEADER_LEN + 33;
+        bytes[at..at + 4].copy_from_slice(&1_u32.to_be_bytes());
+        assert!(matches!(
+            TrustRegistrySnapshot::parse(&bytes),
+            Err(TrustRegistryError::InvalidLength)
+        ));
     }
 
     #[test]
     fn rejects_key_id_mismatch() {
         let mut bytes = body(&[(TrustEntryState::Active, [1; 64])]);
         bytes[HEADER_LEN] ^= 1;
-        assert!(matches!(TrustRegistrySnapshot::parse(&bytes), Err(TrustRegistryError::InvalidKey)));
+        assert!(matches!(
+            TrustRegistrySnapshot::parse(&bytes),
+            Err(TrustRegistryError::InvalidKey)
+        ));
     }
 }

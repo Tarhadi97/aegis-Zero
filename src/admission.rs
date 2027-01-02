@@ -93,7 +93,10 @@ pub struct AdmissionPermit {
 
 impl Drop for AdmissionPermit {
     fn drop(&mut self) {
-        let mut state = self.inner.state.lock()
+        let mut state = self
+            .inner
+            .state
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.active = state.active.saturating_sub(1);
         if let Some(bucket) = state.sources.get_mut(&self.source) {
@@ -121,7 +124,10 @@ impl AdmissionController {
         Ok(Self {
             inner: Arc::new(Inner {
                 config,
-                state: Mutex::new(State { active: 0, sources: HashMap::new() }),
+                state: Mutex::new(State {
+                    active: 0,
+                    sources: HashMap::new(),
+                }),
             }),
         })
     }
@@ -172,7 +178,10 @@ impl AdmissionController {
         let elapsed = now.saturating_duration_since(bucket.last_refill);
         let intervals = elapsed.as_nanos() / config.refill_interval.as_nanos();
         let refill = u64::try_from(intervals).unwrap_or(u64::MAX);
-        bucket.tokens = bucket.tokens.saturating_add(refill).min(config.per_source_burst);
+        bucket.tokens = bucket
+            .tokens
+            .saturating_add(refill)
+            .min(config.per_source_burst);
         if refill > 0 {
             bucket.last_refill = now
                 .checked_sub(elapsed % config.refill_interval)

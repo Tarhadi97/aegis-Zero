@@ -33,7 +33,9 @@ fn parser_checks_snapshot_byte_limit_strictly() {
 fn parser_checks_entry_count_limit_before_record_parsing() {
     let mut at_limit = empty_snapshot_body(1);
     at_limit[45..49].copy_from_slice(
-        &u32::try_from(MAX_TRUST_ENTRIES).expect("limit fits u32").to_be_bytes(),
+        &u32::try_from(MAX_TRUST_ENTRIES)
+            .expect("limit fits u32")
+            .to_be_bytes(),
     );
     assert!(matches!(
         TrustRegistrySnapshot::parse(&at_limit),
@@ -42,7 +44,9 @@ fn parser_checks_entry_count_limit_before_record_parsing() {
 
     let mut over_limit = empty_snapshot_body(1);
     over_limit[45..49].copy_from_slice(
-        &u32::try_from(MAX_TRUST_ENTRIES + 1).expect("limit fits u32").to_be_bytes(),
+        &u32::try_from(MAX_TRUST_ENTRIES + 1)
+            .expect("limit fits u32")
+            .to_be_bytes(),
     );
     assert!(matches!(
         TrustRegistrySnapshot::parse(&over_limit),

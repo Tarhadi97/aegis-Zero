@@ -368,8 +368,7 @@ impl TrustRegistryVerifier {
             if previous.public_key.to_bytes() != next.public_key.to_bytes() {
                 return Err(TrustRegistryError::KeyRebinding);
             }
-            if previous.state == TrustEntryState::Revoked
-                && next.state != TrustEntryState::Revoked
+            if previous.state == TrustEntryState::Revoked && next.state != TrustEntryState::Revoked
             {
                 return Err(TrustRegistryError::RevokedReactivation);
             }
@@ -484,40 +483,65 @@ mod tests {
             (TrustEntryState::Active, [1; 64]),
             (TrustEntryState::Active, [2; 64]),
         ]);
-        let initial_signature = admin.sign_trust_registry_update(&initial_body).expect("sign");
+        let initial_signature = admin
+            .sign_trust_registry_update(&initial_body)
+            .expect("sign");
         let mut initial_envelope = initial_body;
         initial_envelope.extend_from_slice(&initial_signature);
-        let current = verifier.verify_bootstrap(&initial_envelope, 4).expect("bootstrap");
+        let current = verifier
+            .verify_bootstrap(&initial_envelope, 4)
+            .expect("bootstrap");
 
-        let next_body = body_at(5, &[
-            (TrustEntryState::Revoked, [1; 64]),
-            (TrustEntryState::Active, [2; 64]),
-        ]);
+        let next_body = body_at(
+            5,
+            &[
+                (TrustEntryState::Revoked, [1; 64]),
+                (TrustEntryState::Active, [2; 64]),
+            ],
+        );
         let next_signature = admin.sign_trust_registry_update(&next_body).expect("sign");
         let mut next_envelope = next_body;
         next_envelope.extend_from_slice(&next_signature);
-        let updated = verifier.apply(&current, &next_envelope).expect("next generation");
+        let updated = verifier
+            .apply(&current, &next_envelope)
+            .expect("next generation");
         assert_eq!(updated.generation(), 5);
-        assert!(updated.lookup(&IdentitySecretKey::from_seed(&[1; 64]).public_key().key_id()).is_none());
-        assert!(current.lookup(&IdentitySecretKey::from_seed(&[1; 64]).public_key().key_id()).is_some());
+        assert!(updated
+            .lookup(&IdentitySecretKey::from_seed(&[1; 64]).public_key().key_id())
+            .is_none());
+        assert!(current
+            .lookup(&IdentitySecretKey::from_seed(&[1; 64]).public_key().key_id())
+            .is_some());
 
-        let gap_body = body_at(7, &[
-            (TrustEntryState::Revoked, [1; 64]),
-            (TrustEntryState::Active, [2; 64]),
-        ]);
+        let gap_body = body_at(
+            7,
+            &[
+                (TrustEntryState::Revoked, [1; 64]),
+                (TrustEntryState::Active, [2; 64]),
+            ],
+        );
         let gap_signature = admin.sign_trust_registry_update(&gap_body).expect("sign");
         let mut gap_envelope = gap_body;
         gap_envelope.extend_from_slice(&gap_signature);
-        assert!(matches!(verifier.apply(&updated, &gap_envelope), Err(TrustRegistryError::GenerationGap)));
+        assert!(matches!(
+            verifier.apply(&updated, &gap_envelope),
+            Err(TrustRegistryError::GenerationGap)
+        ));
 
-        let stale_body = body_at(5, &[
-            (TrustEntryState::Revoked, [1; 64]),
-            (TrustEntryState::Active, [2; 64]),
-        ]);
+        let stale_body = body_at(
+            5,
+            &[
+                (TrustEntryState::Revoked, [1; 64]),
+                (TrustEntryState::Active, [2; 64]),
+            ],
+        );
         let stale_signature = admin.sign_trust_registry_update(&stale_body).expect("sign");
         let mut stale_envelope = stale_body;
         stale_envelope.extend_from_slice(&stale_signature);
-        assert!(matches!(verifier.apply(&updated, &stale_envelope), Err(TrustRegistryError::StaleGeneration)));
+        assert!(matches!(
+            verifier.apply(&updated, &stale_envelope),
+            Err(TrustRegistryError::StaleGeneration)
+        ));
     }
 
     #[test]
@@ -525,22 +549,34 @@ mod tests {
         let admin = IdentitySecretKey::from_seed(&[77; 64]);
         let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
         let current_body = body(&[(TrustEntryState::Revoked, [1; 64])]);
-        let current_signature = admin.sign_trust_registry_update(&current_body).expect("sign");
+        let current_signature = admin
+            .sign_trust_registry_update(&current_body)
+            .expect("sign");
         let mut current_envelope = current_body;
         current_envelope.extend_from_slice(&current_signature);
-        let current = verifier.verify_bootstrap(&current_envelope, 4).expect("bootstrap");
+        let current = verifier
+            .verify_bootstrap(&current_envelope, 4)
+            .expect("bootstrap");
 
         let active_body = body_at(5, &[(TrustEntryState::Active, [1; 64])]);
-        let active_signature = admin.sign_trust_registry_update(&active_body).expect("sign");
+        let active_signature = admin
+            .sign_trust_registry_update(&active_body)
+            .expect("sign");
         let mut active_envelope = active_body;
         active_envelope.extend_from_slice(&active_signature);
-        assert!(matches!(verifier.apply(&current, &active_envelope), Err(TrustRegistryError::RevokedReactivation)));
+        assert!(matches!(
+            verifier.apply(&current, &active_envelope),
+            Err(TrustRegistryError::RevokedReactivation)
+        ));
 
         let empty_body = body_at(5, &[]);
         let empty_signature = admin.sign_trust_registry_update(&empty_body).expect("sign");
         let mut empty_envelope = empty_body;
         empty_envelope.extend_from_slice(&empty_signature);
-        assert!(matches!(verifier.apply(&current, &empty_envelope), Err(TrustRegistryError::EntryRemoved)));
+        assert!(matches!(
+            verifier.apply(&current, &empty_envelope),
+            Err(TrustRegistryError::EntryRemoved)
+        ));
         assert_eq!(current.generation(), 4);
     }
 

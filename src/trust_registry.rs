@@ -359,11 +359,13 @@ impl TrustRegistryVerifier {
             return Err(TrustRegistryError::GenerationGap);
         }
         for previous in &current.entries {
-            let next = candidate
+            let next_index = candidate
                 .entries
                 .binary_search_by_key(&previous.key_id, |entry| entry.key_id)
-                .ok()
-                .map(|index| &candidate.entries[index])
+                .map_err(|_| TrustRegistryError::EntryRemoved)?;
+            let next = candidate
+                .entries
+                .get(next_index)
                 .ok_or(TrustRegistryError::EntryRemoved)?;
             if previous.public_key.to_bytes() != next.public_key.to_bytes() {
                 return Err(TrustRegistryError::KeyRebinding);

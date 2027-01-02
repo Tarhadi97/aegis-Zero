@@ -94,7 +94,7 @@ python3 -m venv .venv
 ```
 
 Fuzzing needs [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and a nightly
-toolchain: `cargo +nightly fuzz run record` (targets: `handshake`, `public_key`,
-`signature`, `record`).
+toolchain: `cargo +nightly fuzz run <target>` (targets: `handshake`, `public_key`,
+`signature`, `record`, `ledger`, `vault`, `trust_registry`).
 
 Licensed under [Apache-2.0](LICENSE).

@@ -267,6 +267,7 @@ impl IdentitySecretKey {
         self.sign_in_domain(DOMAIN_MESSAGE, message)
     }
 
+    #[cfg(test)]
     pub(crate) fn sign_trust_registry_update(&self, body: &[u8]) -> Result<Vec<u8>, AegisError> {
         self.sign_in_domain(DOMAIN_TRUST_REGISTRY_UPDATE, body)
     }

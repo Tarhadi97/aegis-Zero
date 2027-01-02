@@ -181,7 +181,7 @@ impl TrustRegistrySnapshot {
         let minimum_total = count
             .checked_mul(min_entry)
             .ok_or(TrustRegistryError::SizeLimitExceeded)?;
-        if remaining < minimum_total {
+        if remaining != minimum_total {
             return Err(TrustRegistryError::InvalidLength);
         }
 
@@ -659,6 +659,62 @@ mod tests {
         assert!(matches!(
             TrustRegistrySnapshot::parse(&bytes),
             Err(TrustRegistryError::InvalidLength)
+        ));
+    }
+
+    #[test]
+    fn snapshot_size_limit_is_exactly_four_mib() {
+        assert_eq!(MAX_TRUST_SNAPSHOT_LEN, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn bootstrap_rejects_both_stale_and_future_generations() {
+        let admin = IdentitySecretKey::from_seed(&[77; 64]);
+        let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
+
+        let sign_envelope = |generation| {
+            let body = body_at(generation, &[]);
+            let signature = admin.sign_trust_registry_update(&body).expect("sign");
+            let mut envelope = body;
+            envelope.extend_from_slice(&signature);
+            envelope
+        };
+
+        let stale = sign_envelope(3);
+        assert!(matches!(
+            verifier.verify_bootstrap(&stale, 4),
+            Err(TrustRegistryError::StaleGeneration)
+        ));
+
+        let future = sign_envelope(5);
+        assert!(matches!(
+            verifier.verify_bootstrap(&future, 4),
+            Err(TrustRegistryError::GenerationGap)
+        ));
+
+        let exact = sign_envelope(4);
+        let accepted = verifier
+            .verify_bootstrap(&exact, 4)
+            .expect("exact bootstrap");
+        assert_eq!(accepted.generation(), 4);
+    }
+
+    #[test]
+    fn envelope_size_limit_rejects_oversize_and_allows_exact_limit_past_size_guard() {
+        let admin = IdentitySecretKey::from_seed(&[77; 64]);
+        let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
+        let maximum = MAX_TRUST_SNAPSHOT_LEN + SIGNATURE_LEN;
+
+        let oversized = vec![0_u8; maximum + 1];
+        assert!(matches!(
+            verifier.verify_envelope(&oversized),
+            Err(TrustRegistryError::SizeLimitExceeded)
+        ));
+
+        let exact_limit = vec![0_u8; maximum];
+        assert!(!matches!(
+            verifier.verify_envelope(&exact_limit),
+            Err(TrustRegistryError::SizeLimitExceeded)
         ));
     }
 

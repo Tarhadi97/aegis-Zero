@@ -32,7 +32,9 @@ fn global_concurrency_is_bounded_and_released_on_drop() {
 
 #[test]
 fn per_source_burst_is_enforced() {
-    let controller = AdmissionController::new(config()).expect("valid config");
+    let mut limits = config();
+    limits.max_in_flight = 3;
+    let controller = AdmissionController::new(limits).expect("valid config");
     let first = controller.try_acquire("same-client").expect("first token");
     let second = controller.try_acquire("same-client").expect("second token");
     assert_eq!(
@@ -78,7 +80,9 @@ fn invalid_sources_and_configuration_are_rejected() {
 
 #[test]
 fn cloned_controllers_share_limits() {
-    let controller = AdmissionController::new(config()).expect("valid config");
+    let mut limits = config();
+    limits.max_in_flight = 3;
+    let controller = AdmissionController::new(limits).expect("valid config");
     let clone = controller.clone();
     let first = controller.try_acquire("client-a").expect("first permit");
     let second = clone.try_acquire("client-a").expect("second permit");

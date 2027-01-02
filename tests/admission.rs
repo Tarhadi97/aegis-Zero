@@ -86,7 +86,10 @@ fn cloned_controllers_share_limits() {
     let clone = controller.clone();
     let first = controller.try_acquire("client-a").expect("first permit");
     let second = clone.try_acquire("client-a").expect("second permit");
-    assert_eq!(clone.try_acquire("client-a").err(), Some(AdmissionError::RateLimited));
+    assert_eq!(
+        clone.try_acquire("client-a").err(),
+        Some(AdmissionError::RateLimited)
+    );
     assert_eq!(controller.active_count(), Ok(2));
     drop((first, second));
     assert_eq!(clone.active_count(), Ok(0));

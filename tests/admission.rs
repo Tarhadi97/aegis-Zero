@@ -94,3 +94,75 @@ fn cloned_controllers_share_limits() {
     drop((first, second));
     assert_eq!(clone.active_count(), Ok(0));
 }
+
+#[test]
+fn concurrent_acquisitions_never_exceed_global_capacity() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Barrier,
+    };
+    use std::thread;
+
+    const WORKERS: usize = 24;
+    const CAPACITY: usize = 4;
+
+    let mut limits = config();
+    limits.max_in_flight = CAPACITY;
+    limits.max_sources = WORKERS;
+    limits.per_source_burst = 1;
+
+    let controller = AdmissionController::new(limits).expect("valid config");
+    let barrier = Arc::new(Barrier::new(WORKERS + 1));
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let mut threads = Vec::with_capacity(WORKERS);
+
+    for index in 0..WORKERS {
+        let controller = controller.clone();
+        let barrier = Arc::clone(&barrier);
+        let accepted = Arc::clone(&accepted);
+        threads.push(thread::spawn(move || {
+            let source = format!("worker-{index}");
+            let permit = controller.try_acquire(&source);
+            if let Ok(permit) = permit {
+                accepted.fetch_add(1, Ordering::SeqCst);
+                // Keep every successful reservation alive until all workers
+                // have attempted acquisition, making the capacity assertion
+                // independent of thread completion order.
+                barrier.wait();
+                drop(permit);
+            } else {
+                barrier.wait();
+            }
+        }));
+    }
+
+    barrier.wait();
+    for thread in threads {
+        thread.join().expect("worker thread");
+    }
+
+    assert_eq!(accepted.load(Ordering::SeqCst), CAPACITY);
+    assert_eq!(controller.active_count(), Ok(0));
+}
+
+#[test]
+fn dropping_permits_from_cloned_controllers_releases_global_capacity() {
+    let mut limits = config();
+    limits.max_in_flight = 1;
+    let controller = AdmissionController::new(limits).expect("valid config");
+    let clone = controller.clone();
+
+    let permit = clone.try_acquire("shared-source").expect("permit");
+    assert_eq!(
+        controller.try_acquire("other-source").err(),
+        Some(AdmissionError::AtCapacity)
+    );
+
+    drop(permit);
+    let next = controller
+        .try_acquire("other-source")
+        .expect("capacity released across clones");
+    assert_eq!(clone.active_count(), Ok(1));
+    drop(next);
+    assert_eq!(controller.active_count(), Ok(0));
+}

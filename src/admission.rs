@@ -4,6 +4,7 @@
 //! [`AdmissionController::try_acquire`]. Hold the returned permit for the entire
 //! handshake. This is not a network server or a distributed rate limiter.
 //! Transport deadlines and connection limits remain the application's job.
+//! See `docs/ADMISSION_INTEGRATION.md` for integration requirements.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

@@ -66,7 +66,10 @@ fn invalid_sources_and_configuration_are_rejected() {
         Some(AdmissionError::InvalidConfiguration)
     );
     let controller = AdmissionController::new(config()).expect("valid config");
-    assert_eq!(controller.try_acquire("").err(), Some(AdmissionError::InvalidSource));
+    assert_eq!(
+        controller.try_acquire("").err(),
+        Some(AdmissionError::InvalidSource)
+    );
     assert_eq!(
         controller.try_acquire(&"x".repeat(65)).err(),
         Some(AdmissionError::InvalidSource)

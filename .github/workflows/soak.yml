@@ -69,6 +69,9 @@ jobs:
           path: fuzz/artifacts/
 
   mutants:
+    # Mutation testing is intentionally reserved for the nightly run; it is
+    # substantially more expensive than the PR smoke checks.
+    if: github.event_name != 'pull_request'
     name: Mutation testing ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04
     timeout-minutes: 120

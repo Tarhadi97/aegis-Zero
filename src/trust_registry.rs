@@ -3,7 +3,7 @@
 //! Key identifiers name public-key bytes; they do not establish trust. This
 //! module parses unsigned snapshot bodies, not administrative authorization.
 
-use crate::{IdentityPublicKey, IDENTITY_PUBLIC_KEY_LEN};
+use crate::{IdentityPublicKey, IDENTITY_PUBLIC_KEY_LEN, SIGNATURE_LEN};
 use sha2::{Digest, Sha256};
 
 const ID_DOMAIN: &[u8] = b"AEGIS-ZERO identity key id v1\0";
@@ -99,6 +99,10 @@ pub enum TrustRegistryError {
     InvalidEntryState,
     /// Public key is invalid or its derived identifier does not match.
     InvalidKey,
+    /// The administrative hybrid signature is invalid.
+    InvalidSignature,
+    /// The snapshot belongs to another configured registry.
+    WrongRegistry,
 }
 
 impl core::fmt::Display for TrustRegistryError {
@@ -110,6 +114,8 @@ impl core::fmt::Display for TrustRegistryError {
             Self::NonCanonicalOrder => "trust registry entries are not canonically ordered",
             Self::InvalidEntryState => "invalid trust registry entry state",
             Self::InvalidKey => "invalid trust registry public key or key identifier",
+            Self::InvalidSignature => "invalid trust registry administrative signature",
+            Self::WrongRegistry => "trust registry identifier does not match configuration",
         })
     }
 }
@@ -264,6 +270,68 @@ fn read_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, TrustRegistryError>
     Ok(u64::from_be_bytes(raw))
 }
 
+/// Verifies administrative signatures on bounded trust-registry snapshot envelopes.
+///
+/// This verifier authenticates one snapshot but does not persist state, enforce
+/// generation transitions, or provide rollback protection. The application must
+/// still enforce its independently stored generation high-water mark.
+pub struct TrustRegistryVerifier {
+    administrative_key: IdentityPublicKey,
+    registry_id: [u8; 32],
+}
+
+impl TrustRegistryVerifier {
+    /// Creates a verifier from an out-of-band trusted administrative public key
+    /// and the expected registry identifier.
+    #[must_use]
+    pub const fn new(administrative_key: IdentityPublicKey, registry_id: [u8; 32]) -> Self {
+        Self {
+            administrative_key,
+            registry_id,
+        }
+    }
+
+    /// Verifies an envelope encoded as `canonical_body || hybrid_signature`.
+    ///
+    /// The signature is checked before parsing the body. The body remains bounded
+    /// by [`MAX_TRUST_SNAPSHOT_LEN`], and its registry identifier must match the
+    /// verifier configuration.
+    ///
+    /// # Errors
+    /// Returns an error for oversized/truncated envelopes, invalid signatures,
+    /// malformed snapshot bodies, or a different registry identifier.
+    pub fn verify_envelope(
+        &self,
+        envelope: &[u8],
+    ) -> Result<TrustRegistrySnapshot, TrustRegistryError> {
+        let maximum = MAX_TRUST_SNAPSHOT_LEN
+            .checked_add(SIGNATURE_LEN)
+            .ok_or(TrustRegistryError::SizeLimitExceeded)?;
+        if envelope.len() > maximum {
+            return Err(TrustRegistryError::SizeLimitExceeded);
+        }
+        let minimum = HEADER_LEN
+            .checked_add(SIGNATURE_LEN)
+            .ok_or(TrustRegistryError::SizeLimitExceeded)?;
+        if envelope.len() < minimum {
+            return Err(TrustRegistryError::InvalidLength);
+        }
+        let body_len = envelope
+            .len()
+            .checked_sub(SIGNATURE_LEN)
+            .ok_or(TrustRegistryError::InvalidLength)?;
+        let (body, signature) = envelope.split_at(body_len);
+        self.administrative_key
+            .verify_trust_registry_update(body, signature)
+            .map_err(|_| TrustRegistryError::InvalidSignature)?;
+        let snapshot = TrustRegistrySnapshot::parse(body)?;
+        if snapshot.registry_id() != &self.registry_id {
+            return Err(TrustRegistryError::WrongRegistry);
+        }
+        Ok(snapshot)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +359,31 @@ mod tests {
             out.extend_from_slice(&key);
         }
         out
+    }
+
+    #[test]
+    fn verifies_signed_envelope_and_rejects_tampering_and_wrong_registry() {
+        let admin = IdentitySecretKey::from_seed(&[77; 64]);
+        let body = body(&[(TrustEntryState::Active, [1; 64])]);
+        let signature = admin.sign_trust_registry_update(&body).expect("sign");
+        let mut envelope = body.clone();
+        envelope.extend_from_slice(&signature);
+        let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
+        let snapshot = verifier.verify_envelope(&envelope).expect("valid envelope");
+        assert_eq!(snapshot.generation(), 4);
+
+        let mut tampered = envelope.clone();
+        tampered[5] ^= 1;
+        assert!(matches!(
+            verifier.verify_envelope(&tampered),
+            Err(TrustRegistryError::InvalidSignature)
+        ));
+
+        let wrong_registry = TrustRegistryVerifier::new(admin.public_key(), [8; 32]);
+        assert!(matches!(
+            wrong_registry.verify_envelope(&envelope),
+            Err(TrustRegistryError::WrongRegistry)
+        ));
     }
 
     #[test]

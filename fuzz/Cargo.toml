@@ -53,5 +53,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "trust_registry"
+path = "fuzz_targets/trust_registry.rs"
+test = false
+doc = false
+bench = false
+
 # Kept apart from the library, so that ordinary builds never need a fuzzer.
 [workspace]

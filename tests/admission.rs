@@ -18,7 +18,10 @@ fn global_concurrency_is_bounded_and_released_on_drop() {
     let first = controller.try_acquire("client-a").expect("first permit");
     let second = controller.try_acquire("client-b").expect("second permit");
     assert_eq!(controller.active_count(), Ok(2));
-    assert_eq!(controller.try_acquire("client-c").err(), Some(AdmissionError::AtCapacity));
+    assert_eq!(
+        controller.try_acquire("client-c").err(),
+        Some(AdmissionError::AtCapacity)
+    );
     drop(first);
     assert_eq!(controller.active_count(), Ok(1));
     let third = controller.try_acquire("client-c").expect("released slot");
@@ -32,7 +35,10 @@ fn per_source_burst_is_enforced() {
     let controller = AdmissionController::new(config()).expect("valid config");
     let first = controller.try_acquire("same-client").expect("first token");
     let second = controller.try_acquire("same-client").expect("second token");
-    assert_eq!(controller.try_acquire("same-client").err(), Some(AdmissionError::RateLimited));
+    assert_eq!(
+        controller.try_acquire("same-client").err(),
+        Some(AdmissionError::RateLimited)
+    );
     drop((first, second));
 }
 
@@ -44,7 +50,10 @@ fn source_table_is_bounded() {
     let first = controller.try_acquire("client-a").expect("first source");
     let second = controller.try_acquire("client-b").expect("second source");
     assert_eq!(controller.tracked_source_count(), Ok(2));
-    assert_eq!(controller.try_acquire("client-c").err(), Some(AdmissionError::SourceTableFull));
+    assert_eq!(
+        controller.try_acquire("client-c").err(),
+        Some(AdmissionError::SourceTableFull)
+    );
     drop((first, second));
 }
 
@@ -52,10 +61,16 @@ fn source_table_is_bounded() {
 fn invalid_sources_and_configuration_are_rejected() {
     let mut invalid = config();
     invalid.max_in_flight = 0;
-    assert_eq!(AdmissionController::new(invalid).err(), Some(AdmissionError::InvalidConfiguration));
+    assert_eq!(
+        AdmissionController::new(invalid).err(),
+        Some(AdmissionError::InvalidConfiguration)
+    );
     let controller = AdmissionController::new(config()).expect("valid config");
     assert_eq!(controller.try_acquire("").err(), Some(AdmissionError::InvalidSource));
-    assert_eq!(controller.try_acquire(&"x".repeat(65)).err(), Some(AdmissionError::InvalidSource));
+    assert_eq!(
+        controller.try_acquire(&"x".repeat(65)).err(),
+        Some(AdmissionError::InvalidSource)
+    );
 }
 
 #[test]

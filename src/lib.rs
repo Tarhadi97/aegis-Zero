@@ -139,6 +139,7 @@ pub const RECORD_OVERHEAD: usize = 1 + 2 * TAG_LEN;
 // Signatures on messages may be stored for years, so their label has its own
 // version, separate from the protocol's.
 const DOMAIN_MESSAGE: &[u8] = b"AEGIS-ZERO signed message v1";
+const DOMAIN_TRUST_REGISTRY_UPDATE: &[u8] = b"AEGIS-ZERO trust registry update v1";
 const DOMAIN_SERVER_HELLO: &[u8] = b"AEGIS-ZERO v5 server hello";
 const DOMAIN_CLIENT_PROOF: &[u8] = b"AEGIS-ZERO v5 client proof";
 const DOMAIN_KEY_SCHEDULE: &[u8] = b"AEGIS-ZERO v5 key schedule";
@@ -266,6 +267,10 @@ impl IdentitySecretKey {
         self.sign_in_domain(DOMAIN_MESSAGE, message)
     }
 
+    pub(crate) fn sign_trust_registry_update(&self, body: &[u8]) -> Result<Vec<u8>, AegisError> {
+        self.sign_in_domain(DOMAIN_TRUST_REGISTRY_UPDATE, body)
+    }
+
     fn sign_in_domain(&self, domain: &[u8], message: &[u8]) -> Result<Vec<u8>, AegisError> {
         let classical = self.classical.sign(&prefixed(domain, message));
         // Randomized ("hedged") signing, the FIPS 204 default.
@@ -344,6 +349,14 @@ impl IdentityPublicKey {
     /// [`AegisError::InvalidSignature`] unless **both** signatures are valid.
     pub fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), AegisError> {
         self.verify_in_domain(DOMAIN_MESSAGE, message, signature)
+    }
+
+    pub(crate) fn verify_trust_registry_update(
+        &self,
+        body: &[u8],
+        signature: &[u8],
+    ) -> Result<(), AegisError> {
+        self.verify_in_domain(DOMAIN_TRUST_REGISTRY_UPDATE, body, signature)
     }
 
     fn verify_in_domain(

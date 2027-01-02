@@ -82,6 +82,8 @@ pub struct TrustRegistrySnapshot {
     registry_id: [u8; 32],
     generation: u64,
     entries: Vec<TrustRegistryEntry>,
+    // True only when this value was produced by TrustRegistryVerifier.
+    authenticated: bool,
 }
 
 /// Errors produced while parsing a canonical registry snapshot.
@@ -101,6 +103,8 @@ pub enum TrustRegistryError {
     InvalidKey,
     /// The administrative hybrid signature is invalid.
     InvalidSignature,
+    /// The current snapshot was parsed but not authenticated by the verifier.
+    UnauthenticatedCurrentSnapshot,
     /// The snapshot belongs to another configured registry.
     WrongRegistry,
     /// The candidate generation is older than the current generation.
@@ -125,6 +129,7 @@ impl core::fmt::Display for TrustRegistryError {
             Self::InvalidEntryState => "invalid trust registry entry state",
             Self::InvalidKey => "invalid trust registry public key or key identifier",
             Self::InvalidSignature => "invalid trust registry administrative signature",
+            Self::UnauthenticatedCurrentSnapshot => "current trust registry snapshot is not authenticated",
             Self::WrongRegistry => "trust registry identifier does not match configuration",
             Self::StaleGeneration => "trust registry generation is stale",
             Self::GenerationGap => "trust registry generation skips an update",
@@ -227,6 +232,7 @@ impl TrustRegistrySnapshot {
             registry_id,
             generation,
             entries,
+            authenticated: false,
         })
     }
 
@@ -347,6 +353,9 @@ impl TrustRegistryVerifier {
         if current.registry_id() != &self.registry_id {
             return Err(TrustRegistryError::WrongRegistry);
         }
+        if !current.authenticated {
+            return Err(TrustRegistryError::UnauthenticatedCurrentSnapshot);
+        }
         let candidate = self.verify_envelope(envelope)?;
         if candidate.generation() <= current.generation() {
             return Err(TrustRegistryError::StaleGeneration);
@@ -411,10 +420,11 @@ impl TrustRegistryVerifier {
         self.administrative_key
             .verify_trust_registry_update(body, signature)
             .map_err(|_| TrustRegistryError::InvalidSignature)?;
-        let snapshot = TrustRegistrySnapshot::parse(body)?;
+        let mut snapshot = TrustRegistrySnapshot::parse(body)?;
         if snapshot.registry_id() != &self.registry_id {
             return Err(TrustRegistryError::WrongRegistry);
         }
+        snapshot.authenticated = true;
         Ok(snapshot)
     }
 }
@@ -450,6 +460,25 @@ mod tests {
             out.extend_from_slice(&key);
         }
         out
+    }
+
+    #[test]
+    fn apply_rejects_unsigned_parsed_current_snapshot() {
+        let admin = IdentitySecretKey::from_seed(&[77; 64]);
+        let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
+        let unsigned_current =
+            TrustRegistrySnapshot::parse(&body(&[(TrustEntryState::Active, [1; 64])]))
+                .expect("well-formed unsigned snapshot");
+        let next_body = body_at(5, &[(TrustEntryState::Active, [1; 64])]);
+        let signature = admin
+            .sign_trust_registry_update(&next_body)
+            .expect("sign");
+        let mut envelope = next_body;
+        envelope.extend_from_slice(&signature);
+        assert!(matches!(
+            verifier.apply(&unsigned_current, &envelope),
+            Err(TrustRegistryError::UnauthenticatedCurrentSnapshot)
+        ));
     }
 
     #[test]

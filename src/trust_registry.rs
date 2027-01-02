@@ -374,16 +374,16 @@ mod tests {
 
         let mut tampered = envelope.clone();
         tampered[5] ^= 1;
-        assert_eq!(
+        assert!(matches!(
             verifier.verify_envelope(&tampered),
             Err(TrustRegistryError::InvalidSignature)
-        );
+        ));
 
         let wrong_registry = TrustRegistryVerifier::new(admin.public_key(), [8; 32]);
-        assert_eq!(
+        assert!(matches!(
             wrong_registry.verify_envelope(&envelope),
             Err(TrustRegistryError::WrongRegistry)
-        );
+        ));
     }
 
     #[test]

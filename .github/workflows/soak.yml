@@ -7,8 +7,18 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - .github/workflows/soak.yml
+      # Run the long security suite whenever code, tests, dependencies, toolchain,
+      # formal models, or the workflows themselves change.
+      - .github/workflows/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - deny.toml
+      - src/**
+      - tests/**
+      - examples/**
       - fuzz/**
+      - formal/**
 
 permissions: {}
 

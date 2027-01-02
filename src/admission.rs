@@ -17,7 +17,7 @@ pub struct AdmissionConfig {
     /// Maximum number of source identifiers retained.
     pub max_sources: usize,
     /// Immediately available tokens per source.
-    pub per_source_burst: usize,
+    pub per_source_burst: u64,
     /// Time needed to replenish one token.
     pub refill_interval: Duration,
     /// Idle source entries older than this may be evicted.
@@ -28,7 +28,8 @@ pub struct AdmissionConfig {
 
 #[derive(Debug)]
 struct Bucket {
-    tokens: f64,
+    tokens: u64,
+    active: usize,
     last_refill: Instant,
     last_seen: Instant,
 }
@@ -87,6 +88,7 @@ impl std::error::Error for AdmissionError {}
 #[must_use = "keep the permit alive during the handshake; dropping it releases capacity"]
 pub struct AdmissionPermit {
     inner: Arc<Inner>,
+    source: String,
 }
 
 impl Drop for AdmissionPermit {
@@ -94,6 +96,10 @@ impl Drop for AdmissionPermit {
         let mut state = self.inner.state.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.active = state.active.saturating_sub(1);
+        if let Some(bucket) = state.sources.get_mut(&self.source) {
+            bucket.active = bucket.active.saturating_sub(1);
+            bucket.last_seen = Instant::now();
+        }
     }
 }
 
@@ -139,32 +145,37 @@ impl AdmissionController {
             return Err(AdmissionError::AtCapacity);
         }
         state.sources.retain(|_, bucket| {
-            now.saturating_duration_since(bucket.last_seen) < config.source_idle_timeout
+            bucket.active > 0
+                || now.saturating_duration_since(bucket.last_seen) < config.source_idle_timeout
         });
         if !state.sources.contains_key(source) {
             if state.sources.len() >= config.max_sources {
                 return Err(AdmissionError::SourceTableFull);
             }
             state.sources.insert(source.to_owned(), Bucket {
-                tokens: config.per_source_burst as f64,
+                tokens: config.per_source_burst,
+                active: 0,
                 last_refill: now,
                 last_seen: now,
             });
         }
         let bucket = state.sources.get_mut(source)
             .ok_or(AdmissionError::StateUnavailable)?;
-        let elapsed = now.saturating_duration_since(bucket.last_refill).as_secs_f64();
-        let interval = config.refill_interval.as_secs_f64();
-        bucket.tokens = (bucket.tokens + elapsed / interval)
-            .min(config.per_source_burst as f64);
-        bucket.last_refill = now;
+        let elapsed = now.saturating_duration_since(bucket.last_refill);
+        let intervals = elapsed.as_nanos() / config.refill_interval.as_nanos();
+        let refill = u64::try_from(intervals).unwrap_or(u64::MAX);
+        bucket.tokens = bucket.tokens.saturating_add(refill).min(config.per_source_burst);
+        if refill > 0 {
+            bucket.last_refill = now.checked_sub(elapsed % config.refill_interval).unwrap_or(now);
+        }
         bucket.last_seen = now;
-        if bucket.tokens < 1.0 {
+        if bucket.tokens == 0 {
             return Err(AdmissionError::RateLimited);
         }
-        bucket.tokens -= 1.0;
+        bucket.tokens -= 1;
+        bucket.active += 1;
         state.active += 1;
-        Ok(AdmissionPermit { inner: Arc::clone(&self.inner) })
+        Ok(AdmissionPermit { inner: Arc::clone(&self.inner), source: source.to_owned() })
     }
 
     /// Returns the current active-handshake count for observability.

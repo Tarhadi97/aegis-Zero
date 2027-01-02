@@ -50,11 +50,11 @@ fn source_table_is_bounded() {
     let first = controller.try_acquire("client-a").expect("first source");
     let second = controller.try_acquire("client-b").expect("second source");
     assert_eq!(controller.tracked_source_count(), Ok(2));
+    drop((first, second));
     assert_eq!(
         controller.try_acquire("client-c").err(),
         Some(AdmissionError::SourceTableFull)
     );
-    drop((first, second));
 }
 
 #[test]

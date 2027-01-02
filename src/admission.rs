@@ -139,7 +139,10 @@ impl AdmissionController {
             return Err(AdmissionError::InvalidSource);
         }
         let now = Instant::now();
-        let mut state = self.inner.state.lock()
+        let mut state = self
+            .inner
+            .state
+            .lock()
             .map_err(|_| AdmissionError::StateUnavailable)?;
         if state.active >= config.max_in_flight {
             return Err(AdmissionError::AtCapacity);
@@ -152,21 +155,28 @@ impl AdmissionController {
             if state.sources.len() >= config.max_sources {
                 return Err(AdmissionError::SourceTableFull);
             }
-            state.sources.insert(source.to_owned(), Bucket {
-                tokens: config.per_source_burst,
-                active: 0,
-                last_refill: now,
-                last_seen: now,
-            });
+            state.sources.insert(
+                source.to_owned(),
+                Bucket {
+                    tokens: config.per_source_burst,
+                    active: 0,
+                    last_refill: now,
+                    last_seen: now,
+                },
+            );
         }
-        let bucket = state.sources.get_mut(source)
+        let bucket = state
+            .sources
+            .get_mut(source)
             .ok_or(AdmissionError::StateUnavailable)?;
         let elapsed = now.saturating_duration_since(bucket.last_refill);
         let intervals = elapsed.as_nanos() / config.refill_interval.as_nanos();
         let refill = u64::try_from(intervals).unwrap_or(u64::MAX);
         bucket.tokens = bucket.tokens.saturating_add(refill).min(config.per_source_burst);
         if refill > 0 {
-            bucket.last_refill = now.checked_sub(elapsed % config.refill_interval).unwrap_or(now);
+            bucket.last_refill = now
+                .checked_sub(elapsed % config.refill_interval)
+                .unwrap_or(now);
         }
         bucket.last_seen = now;
         if bucket.tokens == 0 {
@@ -175,7 +185,10 @@ impl AdmissionController {
         bucket.tokens -= 1;
         bucket.active += 1;
         state.active += 1;
-        Ok(AdmissionPermit { inner: Arc::clone(&self.inner), source: source.to_owned() })
+        Ok(AdmissionPermit {
+            inner: Arc::clone(&self.inner),
+            source: source.to_owned(),
+        })
     }
 
     /// Returns the current active-handshake count for observability.
@@ -183,7 +196,9 @@ impl AdmissionController {
     /// # Errors
     /// Returns [AdmissionError::StateUnavailable] if the state lock is poisoned.
     pub fn active_count(&self) -> Result<usize, AdmissionError> {
-        self.inner.state.lock()
+        self.inner
+            .state
+            .lock()
             .map(|state| state.active)
             .map_err(|_| AdmissionError::StateUnavailable)
     }
@@ -193,7 +208,9 @@ impl AdmissionController {
     /// # Errors
     /// Returns [AdmissionError::StateUnavailable] if the state lock is poisoned.
     pub fn tracked_source_count(&self) -> Result<usize, AdmissionError> {
-        self.inner.state.lock()
+        self.inner
+            .state
+            .lock()
             .map(|state| state.sources.len())
             .map_err(|_| AdmissionError::StateUnavailable)
     }

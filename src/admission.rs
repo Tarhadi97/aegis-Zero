@@ -183,9 +183,12 @@ impl AdmissionController {
             .saturating_add(refill)
             .min(config.per_source_burst);
         if refill > 0 {
-            bucket.last_refill = now
-                .checked_sub(elapsed % config.refill_interval)
-                .unwrap_or(now);
+            let remainder_nanos = elapsed.as_nanos() % config.refill_interval.as_nanos();
+            let remainder = Duration::new(
+                (remainder_nanos / 1_000_000_000) as u64,
+                (remainder_nanos % 1_000_000_000) as u32,
+            );
+            bucket.last_refill = now.checked_sub(remainder).unwrap_or(now);
         }
         bucket.last_seen = now;
         if bucket.tokens == 0 {

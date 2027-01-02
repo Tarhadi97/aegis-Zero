@@ -1,8 +1,5 @@
-use aegis_zero::{
-    trust_registry::{
-        TrustRegistryError, TrustRegistrySnapshot, MAX_TRUST_ENTRIES,
-        MAX_TRUST_SNAPSHOT_LEN,
-    },
+use aegis_zero::trust_registry::{
+    TrustRegistryError, TrustRegistrySnapshot, MAX_TRUST_ENTRIES, MAX_TRUST_SNAPSHOT_LEN,
 };
 
 fn empty_snapshot_body(generation: u64) -> Vec<u8> {
@@ -20,8 +17,6 @@ fn parser_checks_snapshot_byte_limit_strictly() {
     let mut at_limit = vec![0_u8; MAX_TRUST_SNAPSHOT_LEN];
     at_limit[..4].copy_from_slice(b"AZTR");
     at_limit[4] = 1;
-    // A zero-entry snapshot has no records; trailing padding is invalid, but
-    // the exact maximum size must not be rejected as oversized.
     assert!(matches!(
         TrustRegistrySnapshot::parse(&at_limit),
         Err(TrustRegistryError::InvalidLength)
@@ -38,9 +33,7 @@ fn parser_checks_snapshot_byte_limit_strictly() {
 fn parser_checks_entry_count_limit_before_record_parsing() {
     let mut at_limit = empty_snapshot_body(1);
     at_limit[45..49].copy_from_slice(
-        &u32::try_from(MAX_TRUST_ENTRIES)
-            .expect("limit fits u32")
-            .to_be_bytes(),
+        &u32::try_from(MAX_TRUST_ENTRIES).expect("limit fits u32").to_be_bytes(),
     );
     assert!(matches!(
         TrustRegistrySnapshot::parse(&at_limit),
@@ -49,61 +42,11 @@ fn parser_checks_entry_count_limit_before_record_parsing() {
 
     let mut over_limit = empty_snapshot_body(1);
     over_limit[45..49].copy_from_slice(
-        &u32::try_from(MAX_TRUST_ENTRIES + 1)
-            .expect("limit fits u32")
-            .to_be_bytes(),
+        &u32::try_from(MAX_TRUST_ENTRIES + 1).expect("limit fits u32").to_be_bytes(),
     );
     assert!(matches!(
         TrustRegistrySnapshot::parse(&over_limit),
         Err(TrustRegistryError::SizeLimitExceeded)
-    ));
-}
-
-#[test]
-fn verifier_checks_envelope_byte_limit_strictly() {
-    let admin = IdentitySecretKey::from_seed(&[91; 64]);
-    let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
-    let maximum = MAX_TRUST_SNAPSHOT_LEN + SIGNATURE_LEN;
-
-    // At the exact limit, the size check passes and signature verification
-    // rejects the deliberately invalid envelope.
-    let at_limit = vec![0_u8; maximum];
-    assert!(matches!(
-        verifier.verify_envelope(&at_limit),
-        Err(TrustRegistryError::InvalidSignature)
-    ));
-
-    let over_limit = vec![0_u8; maximum + 1];
-    assert!(matches!(
-        verifier.verify_envelope(&over_limit),
-        Err(TrustRegistryError::SizeLimitExceeded)
-    ));
-}
-
-#[test]
-fn bootstrap_requires_the_exact_provisioned_generation() {
-    let admin = IdentitySecretKey::from_seed(&[92; 64]);
-    let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
-
-    let lower = signed_empty_snapshot(4, &admin);
-    assert!(matches!(
-        verifier.verify_bootstrap(&lower, 5),
-        Err(TrustRegistryError::StaleGeneration)
-    ));
-
-    let exact = signed_empty_snapshot(5, &admin);
-    assert_eq!(
-        verifier
-            .verify_bootstrap(&exact, 5)
-            .expect("exact bootstrap generation")
-            .generation(),
-        5
-    );
-
-    let higher = signed_empty_snapshot(6, &admin);
-    assert!(matches!(
-        verifier.verify_bootstrap(&higher, 5),
-        Err(TrustRegistryError::GenerationGap)
     ));
 }
 

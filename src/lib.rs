@@ -91,6 +91,7 @@ use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519Public, StaticSecret as X25519Secret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+pub mod admission;
 pub mod ledger;
 pub mod trust_registry;
 pub mod vault;

@@ -693,10 +693,10 @@ mod tests {
         ));
 
         let exact = sign_envelope(4);
-        assert_eq!(
-            verifier.verify_bootstrap(&exact, 4).expect("exact bootstrap").generation(),
-            4
-        );
+        let accepted = verifier
+            .verify_bootstrap(&exact, 4)
+            .expect("exact bootstrap");
+        assert_eq!(accepted.generation(), 4);
     }
 
     #[test]

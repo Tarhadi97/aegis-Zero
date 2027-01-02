@@ -3,8 +3,8 @@
 //! Key identifiers name public-key bytes; they do not establish trust. This
 //! module parses unsigned snapshot bodies, not administrative authorization.
 
-use sha2::{Digest, Sha256};
 use crate::{IdentityPublicKey, IDENTITY_PUBLIC_KEY_LEN};
+use sha2::{Digest, Sha256};
 
 const ID_DOMAIN: &[u8] = b"AEGIS-ZERO identity key id v1\0";
 const SNAPSHOT_MAGIC: &[u8; 4] = b"AZTR";
@@ -26,7 +26,10 @@ impl IdentityKeyId {
     #[must_use]
     pub fn from_public_key(key: &IdentityPublicKey) -> Self {
         let encoded = key.to_bytes();
-        let digest = Sha256::new().chain_update(ID_DOMAIN).chain_update(&encoded).finalize();
+        let digest = Sha256::new()
+            .chain_update(ID_DOMAIN)
+            .chain_update(&encoded)
+            .finalize();
         let mut id = [0_u8; 32];
         id.copy_from_slice(&digest);
         Self(id)
@@ -34,7 +37,9 @@ impl IdentityKeyId {
 
     /// Returns the complete 32-byte identifier.
     #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] { &self.0 }
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 /// Whether a registry entry permits or denies peer authentication.
@@ -57,13 +62,19 @@ pub struct TrustRegistryEntry {
 impl TrustRegistryEntry {
     /// Returns this entry's canonical key identifier.
     #[must_use]
-    pub const fn key_id(&self) -> IdentityKeyId { self.key_id }
+    pub const fn key_id(&self) -> IdentityKeyId {
+        self.key_id
+    }
     /// Returns the entry state.
     #[must_use]
-    pub const fn state(&self) -> TrustEntryState { self.state }
+    pub const fn state(&self) -> TrustEntryState {
+        self.state
+    }
     /// Returns the validated public key.
     #[must_use]
-    pub const fn public_key(&self) -> &IdentityPublicKey { &self.public_key }
+    pub const fn public_key(&self) -> &IdentityPublicKey {
+        &self.public_key
+    }
 }
 
 /// A fully parsed canonical snapshot body. Parsing does not authenticate it.
@@ -117,24 +128,36 @@ impl TrustRegistrySnapshot {
         if bytes.len() > MAX_TRUST_SNAPSHOT_LEN {
             return Err(TrustRegistryError::SizeLimitExceeded);
         }
-        if bytes.len() < HEADER_LEN { return Err(TrustRegistryError::InvalidLength); }
+        if bytes.len() < HEADER_LEN {
+            return Err(TrustRegistryError::InvalidLength);
+        }
         let mut cursor = 0_usize;
         if take(bytes, &mut cursor, 4)? != SNAPSHOT_MAGIC {
             return Err(TrustRegistryError::UnsupportedFormat);
         }
-        let version = take(bytes, &mut cursor, 1)?.first().copied()
+        let version = take(bytes, &mut cursor, 1)?
+            .first()
+            .copied()
             .ok_or(TrustRegistryError::InvalidLength)?;
-        if version != SNAPSHOT_VERSION { return Err(TrustRegistryError::UnsupportedFormat); }
+        if version != SNAPSHOT_VERSION {
+            return Err(TrustRegistryError::UnsupportedFormat);
+        }
         let mut registry_id = [0_u8; 32];
         registry_id.copy_from_slice(take(bytes, &mut cursor, 32)?);
         let generation = read_u64(bytes, &mut cursor)?;
         let count = usize::try_from(read_u32(bytes, &mut cursor)?)
             .map_err(|_| TrustRegistryError::SizeLimitExceeded)?;
         if count > MAX_TRUST_ENTRIES { return Err(TrustRegistryError::SizeLimitExceeded); }
-        let min_entry = ENTRY_HEADER_LEN.checked_add(IDENTITY_PUBLIC_KEY_LEN)
+        let min_entry = ENTRY_HEADER_LEN
+            .checked_add(IDENTITY_PUBLIC_KEY_LEN)
             .ok_or(TrustRegistryError::SizeLimitExceeded)?;
-        let remaining = bytes.len().checked_sub(cursor).ok_or(TrustRegistryError::InvalidLength)?;
-        let minimum_total = count.checked_mul(min_entry).ok_or(TrustRegistryError::SizeLimitExceeded)?;
+        let remaining = bytes
+            .len()
+            .checked_sub(cursor)
+            .ok_or(TrustRegistryError::InvalidLength)?;
+        let minimum_total = count
+            .checked_mul(min_entry)
+            .ok_or(TrustRegistryError::SizeLimitExceeded)?;
         if remaining < minimum_total { return Err(TrustRegistryError::InvalidLength); }
 
         let mut entries = Vec::with_capacity(count);
@@ -146,7 +169,9 @@ impl TrustRegistrySnapshot {
             if previous.is_some_and(|prior| prior >= key_id) {
                 return Err(TrustRegistryError::NonCanonicalOrder);
             }
-            let state_byte = take(bytes, &mut cursor, 1)?.first().copied()
+            let state_byte = take(bytes, &mut cursor, 1)?
+                .first()
+                .copied()
                 .ok_or(TrustRegistryError::InvalidLength)?;
             let state = match state_byte {
                 1 => TrustEntryState::Active,
@@ -155,7 +180,9 @@ impl TrustRegistrySnapshot {
             };
             let key_len = usize::try_from(read_u32(bytes, &mut cursor)?)
                 .map_err(|_| TrustRegistryError::SizeLimitExceeded)?;
-            if key_len != IDENTITY_PUBLIC_KEY_LEN { return Err(TrustRegistryError::InvalidLength); }
+            if key_len != IDENTITY_PUBLIC_KEY_LEN {
+                return Err(TrustRegistryError::InvalidLength);
+            }
             let public_key = IdentityPublicKey::from_bytes(take(bytes, &mut cursor, key_len)?)
                 .map_err(|_| TrustRegistryError::InvalidKey)?;
             if IdentityKeyId::from_public_key(&public_key) != key_id {
@@ -170,10 +197,14 @@ impl TrustRegistrySnapshot {
 
     /// Returns the application-configured 32-byte registry identifier.
     #[must_use]
-    pub const fn registry_id(&self) -> &[u8; 32] { &self.registry_id }
+    pub const fn registry_id(&self) -> &[u8; 32] {
+        &self.registry_id
+    }
     /// Returns the snapshot generation.
     #[must_use]
-    pub const fn generation(&self) -> u64 { self.generation }
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
     /// Returns validated entries in canonical key-ID order.
     #[must_use]
     pub fn entries(&self) -> &[TrustRegistryEntry] { &self.entries }
@@ -183,25 +214,34 @@ impl TrustRegistrySnapshot {
         self.entries.iter().find_map(|entry| {
             if entry.key_id == *key_id && entry.state == TrustEntryState::Active {
                 Some(&entry.public_key)
-            } else { None }
+            } else {
+                None
+            }
         })
     }
 }
 
-fn take<'a>(bytes: &'a [u8], cursor: &mut usize, length: usize)
-    -> Result<&'a [u8], TrustRegistryError> {
-    let end = cursor.checked_add(length).ok_or(TrustRegistryError::InvalidLength)?;
+fn take<'a>(
+    bytes: &'a [u8],
+    cursor: &mut usize,
+    length: usize,
+) -> Result<&'a [u8], TrustRegistryError> {
+    let end = cursor
+        .checked_add(length)
+        .ok_or(TrustRegistryError::InvalidLength)?;
     let part = bytes.get(*cursor..end).ok_or(TrustRegistryError::InvalidLength)?;
     *cursor = end;
     Ok(part)
 }
 fn read_u32(bytes: &[u8], cursor: &mut usize) -> Result<u32, TrustRegistryError> {
-    let raw: [u8; 4] = take(bytes, cursor, 4)?.try_into()
+    let raw: [u8; 4] = take(bytes, cursor, 4)?
+        .try_into()
         .map_err(|_| TrustRegistryError::InvalidLength)?;
     Ok(u32::from_be_bytes(raw))
 }
 fn read_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, TrustRegistryError> {
-    let raw: [u8; 8] = take(bytes, cursor, 8)?.try_into()
+    let raw: [u8; 8] = take(bytes, cursor, 8)?
+        .try_into()
         .map_err(|_| TrustRegistryError::InvalidLength)?;
     Ok(u64::from_be_bytes(raw))
 }
@@ -218,10 +258,13 @@ mod tests {
         out.extend_from_slice(&[9; 32]);
         out.extend_from_slice(&4_u64.to_be_bytes());
         out.extend_from_slice(&u32::try_from(entries.len()).expect("small").to_be_bytes());
-        let mut records: Vec<_> = entries.iter().map(|(state, seed)| {
-            let key = IdentitySecretKey::from_seed(seed).public_key();
-            (key.key_id(), *state, key.to_bytes())
-        }).collect();
+        let mut records: Vec<_> = entries
+            .iter()
+            .map(|(state, seed)| {
+                let key = IdentitySecretKey::from_seed(seed).public_key();
+                (key.key_id(), *state, key.to_bytes())
+            })
+            .collect();
         records.sort_by_key(|record| record.0);
         for (id, state, key) in records {
             out.extend_from_slice(id.as_bytes());

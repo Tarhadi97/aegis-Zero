@@ -1,9 +1,8 @@
 use aegis_zero::{
     trust_registry::{
-        TrustRegistryError, TrustRegistrySnapshot, TrustRegistryVerifier,
-        MAX_TRUST_ENTRIES, MAX_TRUST_SNAPSHOT_LEN,
+        TrustRegistryError, TrustRegistrySnapshot, MAX_TRUST_ENTRIES,
+        MAX_TRUST_SNAPSHOT_LEN,
     },
-    IdentitySecretKey, SIGNATURE_LEN,
 };
 
 fn empty_snapshot_body(generation: u64) -> Vec<u8> {
@@ -14,16 +13,6 @@ fn empty_snapshot_body(generation: u64) -> Vec<u8> {
     body.extend_from_slice(&generation.to_be_bytes());
     body.extend_from_slice(&0_u32.to_be_bytes());
     body
-}
-
-fn signed_empty_snapshot(generation: u64, admin: &IdentitySecretKey) -> Vec<u8> {
-    let body = empty_snapshot_body(generation);
-    let signature = admin
-        .sign_trust_registry_update(&body)
-        .expect("administrative signature");
-    let mut envelope = body;
-    envelope.extend_from_slice(&signature);
-    envelope
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Bounded, process-local admission control for expensive handshakes.
 //!
 //! The server must derive a stable, bounded source identifier before calling
-//! [AdmissionController::try_acquire]. Hold the returned permit for the entire
+//! [`AdmissionController::try_acquire`]. Hold the returned permit for the entire
 //! handshake. This is not a network server or a distributed rate limiter.
 //! Transport deadlines and connection limits remain the application's job.
 
@@ -110,7 +110,7 @@ impl AdmissionController {
     /// Creates a controller after validating every configured limit.
     ///
     /// # Errors
-    /// Returns [AdmissionError::InvalidConfiguration] if a limit or duration is zero.
+    /// Returns [`AdmissionError::InvalidConfiguration`] if a limit or duration is zero.
     pub fn new(config: AdmissionConfig) -> Result<Self, AdmissionError> {
         if config.max_in_flight == 0
             || config.max_sources == 0
@@ -185,8 +185,8 @@ impl AdmissionController {
         if refill > 0 {
             let remainder_nanos = elapsed.as_nanos() % config.refill_interval.as_nanos();
             let remainder = Duration::new(
-                (remainder_nanos / 1_000_000_000) as u64,
-                (remainder_nanos % 1_000_000_000) as u32,
+                u64::try_from(remainder_nanos / 1_000_000_000).unwrap_or(u64::MAX),
+                u32::try_from(remainder_nanos % 1_000_000_000).unwrap_or(u32::MAX),
             );
             bucket.last_refill = now.checked_sub(remainder).unwrap_or(now);
         }
@@ -206,7 +206,7 @@ impl AdmissionController {
     /// Returns the current active-handshake count for observability.
     ///
     /// # Errors
-    /// Returns [AdmissionError::StateUnavailable] if the state lock is poisoned.
+    /// Returns [`AdmissionError::StateUnavailable`] if the state lock is poisoned.
     pub fn active_count(&self) -> Result<usize, AdmissionError> {
         self.inner
             .state

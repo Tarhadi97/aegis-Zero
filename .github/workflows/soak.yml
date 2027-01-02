@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [handshake, public_key, signature, record, vault, ledger, trust_registry, trust_registry_envelope]
+        target: [handshake, public_key, signature, record, vault, vault_rewrap, ledger, trust_registry, trust_registry_envelope]
     env:
       TARGET: ${{ matrix.target }}
       # An hour for each target at night, a minute to check a change to the job.

@@ -4,7 +4,7 @@ use std::time::Duration;
 fn config() -> AdmissionConfig {
     AdmissionConfig {
         max_in_flight: 2,
-        max_sources: 2,
+        max_sources: 8,
         per_source_burst: 2,
         refill_interval: Duration::from_secs(60),
         source_idle_timeout: Duration::from_secs(300),
@@ -38,7 +38,9 @@ fn per_source_burst_is_enforced() {
 
 #[test]
 fn source_table_is_bounded() {
-    let controller = AdmissionController::new(config()).expect("valid config");
+    let mut bounded = config();
+    bounded.max_sources = 2;
+    let controller = AdmissionController::new(bounded).expect("valid config");
     let first = controller.try_acquire("client-a").expect("first source");
     let second = controller.try_acquire("client-b").expect("second source");
     assert_eq!(controller.tracked_source_count(), Ok(2));

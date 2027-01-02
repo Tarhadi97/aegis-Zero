@@ -47,6 +47,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vault_rewrap"
+path = "fuzz_targets/vault_rewrap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ledger"
 path = "fuzz_targets/ledger.rs"
 test = false

@@ -218,7 +218,7 @@ impl AdmissionController {
     /// Returns the number of retained source buckets.
     ///
     /// # Errors
-    /// Returns [AdmissionError::StateUnavailable] if the state lock is poisoned.
+    /// Returns [`AdmissionError::StateUnavailable`] if the state lock is poisoned.
     pub fn tracked_source_count(&self) -> Result<usize, AdmissionError> {
         self.inner
             .state

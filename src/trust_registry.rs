@@ -466,11 +466,13 @@ mod tests {
     fn apply_rejects_unsigned_parsed_current_snapshot() {
         let admin = IdentitySecretKey::from_seed(&[77; 64]);
         let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
-        let unsigned_current = TrustRegistrySnapshot::parse(&body(&[
-            (TrustEntryState::Active, [1; 64]),
-        ])).expect("well-formed unsigned snapshot");
+        let unsigned_current =
+            TrustRegistrySnapshot::parse(&body(&[(TrustEntryState::Active, [1; 64])]))
+                .expect("well-formed unsigned snapshot");
         let next_body = body_at(5, &[(TrustEntryState::Active, [1; 64])]);
-        let signature = admin.sign_trust_registry_update(&next_body).expect("sign");
+        let signature = admin
+            .sign_trust_registry_update(&next_body)
+            .expect("sign");
         let mut envelope = next_body;
         envelope.extend_from_slice(&signature);
         assert!(matches!(

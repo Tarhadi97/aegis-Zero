@@ -103,6 +103,16 @@ pub enum TrustRegistryError {
     InvalidSignature,
     /// The snapshot belongs to another configured registry.
     WrongRegistry,
+    /// The candidate generation is older than the current generation.
+    StaleGeneration,
+    /// The candidate generation skips one or more required generations.
+    GenerationGap,
+    /// A previously known key identifier was removed from the snapshot.
+    EntryRemoved,
+    /// A key identifier was reused for different public-key bytes.
+    KeyRebinding,
+    /// A revoked key was made active again.
+    RevokedReactivation,
 }
 
 impl core::fmt::Display for TrustRegistryError {
@@ -116,6 +126,11 @@ impl core::fmt::Display for TrustRegistryError {
             Self::InvalidKey => "invalid trust registry public key or key identifier",
             Self::InvalidSignature => "invalid trust registry administrative signature",
             Self::WrongRegistry => "trust registry identifier does not match configuration",
+            Self::StaleGeneration => "trust registry generation is stale",
+            Self::GenerationGap => "trust registry generation skips an update",
+            Self::EntryRemoved => "trust registry entry was removed",
+            Self::KeyRebinding => "trust registry key identifier was rebound",
+            Self::RevokedReactivation => "revoked trust registry key was reactivated",
         })
     }
 }
@@ -291,6 +306,78 @@ impl TrustRegistryVerifier {
         }
     }
 
+    /// Verifies the explicitly provisioned initial snapshot generation.
+    ///
+    /// The expected generation must be supplied by the integrating application
+    /// as part of its out-of-band bootstrap policy; no generation is trusted by
+    /// default.
+    ///
+    /// # Errors
+    /// Returns an error if signature, registry, snapshot, or generation is invalid.
+    pub fn verify_bootstrap(
+        &self,
+        envelope: &[u8],
+        expected_generation: u64,
+    ) -> Result<TrustRegistrySnapshot, TrustRegistryError> {
+        let snapshot = self.verify_envelope(envelope)?;
+        if snapshot.generation() < expected_generation {
+            return Err(TrustRegistryError::StaleGeneration);
+        }
+        if snapshot.generation() > expected_generation {
+            return Err(TrustRegistryError::GenerationGap);
+        }
+        Ok(snapshot)
+    }
+
+    /// Verifies and applies the next sequential signed snapshot.
+    ///
+    /// The current snapshot is never mutated. The returned candidate is only
+    /// produced after signature, generation, key continuity, and terminal
+    /// revocation checks all pass. The application must atomically persist the
+    /// returned snapshot with an independently protected rollback high-water mark.
+    ///
+    /// # Errors
+    /// Returns an error for invalid envelopes, generation rollback/gaps, removed
+    /// entries, key-ID rebinding, or revoked-key reactivation.
+    pub fn apply(
+        &self,
+        current: &TrustRegistrySnapshot,
+        envelope: &[u8],
+    ) -> Result<TrustRegistrySnapshot, TrustRegistryError> {
+        if current.registry_id() != &self.registry_id {
+            return Err(TrustRegistryError::WrongRegistry);
+        }
+        let candidate = self.verify_envelope(envelope)?;
+        if candidate.generation() <= current.generation() {
+            return Err(TrustRegistryError::StaleGeneration);
+        }
+        let expected = current
+            .generation()
+            .checked_add(1)
+            .ok_or(TrustRegistryError::GenerationGap)?;
+        if candidate.generation() != expected {
+            return Err(TrustRegistryError::GenerationGap);
+        }
+        for previous in &current.entries {
+            let next_index = candidate
+                .entries
+                .binary_search_by_key(&previous.key_id, |entry| entry.key_id)
+                .map_err(|_| TrustRegistryError::EntryRemoved)?;
+            let next = candidate
+                .entries
+                .get(next_index)
+                .ok_or(TrustRegistryError::EntryRemoved)?;
+            if previous.public_key.to_bytes() != next.public_key.to_bytes() {
+                return Err(TrustRegistryError::KeyRebinding);
+            }
+            if previous.state == TrustEntryState::Revoked && next.state != TrustEntryState::Revoked
+            {
+                return Err(TrustRegistryError::RevokedReactivation);
+            }
+        }
+        Ok(candidate)
+    }
+
     /// Verifies an envelope encoded as `canonical_body || hybrid_signature`.
     ///
     /// The signature is checked before parsing the body. The body remains bounded
@@ -338,11 +425,15 @@ mod tests {
     use crate::IdentitySecretKey;
 
     fn body(entries: &[(TrustEntryState, [u8; 64])]) -> Vec<u8> {
+        body_at(4, entries)
+    }
+
+    fn body_at(generation: u64, entries: &[(TrustEntryState, [u8; 64])]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(SNAPSHOT_MAGIC);
         out.push(SNAPSHOT_VERSION);
         out.extend_from_slice(&[9; 32]);
-        out.extend_from_slice(&4_u64.to_be_bytes());
+        out.extend_from_slice(&generation.to_be_bytes());
         out.extend_from_slice(&u32::try_from(entries.len()).expect("small").to_be_bytes());
         let mut records: Vec<_> = entries
             .iter()
@@ -384,6 +475,111 @@ mod tests {
             wrong_registry.verify_envelope(&envelope),
             Err(TrustRegistryError::WrongRegistry)
         ));
+    }
+
+    #[test]
+    fn applies_only_the_next_generation_and_preserves_revocation() {
+        let admin = IdentitySecretKey::from_seed(&[77; 64]);
+        let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
+        let initial_body = body(&[
+            (TrustEntryState::Active, [1; 64]),
+            (TrustEntryState::Active, [2; 64]),
+        ]);
+        let initial_signature = admin
+            .sign_trust_registry_update(&initial_body)
+            .expect("sign");
+        let mut initial_envelope = initial_body;
+        initial_envelope.extend_from_slice(&initial_signature);
+        let current = verifier
+            .verify_bootstrap(&initial_envelope, 4)
+            .expect("bootstrap");
+
+        let next_body = body_at(
+            5,
+            &[
+                (TrustEntryState::Revoked, [1; 64]),
+                (TrustEntryState::Active, [2; 64]),
+            ],
+        );
+        let next_signature = admin.sign_trust_registry_update(&next_body).expect("sign");
+        let mut next_envelope = next_body;
+        next_envelope.extend_from_slice(&next_signature);
+        let updated = verifier
+            .apply(&current, &next_envelope)
+            .expect("next generation");
+        assert_eq!(updated.generation(), 5);
+        assert!(updated
+            .lookup(&IdentitySecretKey::from_seed(&[1; 64]).public_key().key_id())
+            .is_none());
+        assert!(current
+            .lookup(&IdentitySecretKey::from_seed(&[1; 64]).public_key().key_id())
+            .is_some());
+
+        let gap_body = body_at(
+            7,
+            &[
+                (TrustEntryState::Revoked, [1; 64]),
+                (TrustEntryState::Active, [2; 64]),
+            ],
+        );
+        let gap_signature = admin.sign_trust_registry_update(&gap_body).expect("sign");
+        let mut gap_envelope = gap_body;
+        gap_envelope.extend_from_slice(&gap_signature);
+        assert!(matches!(
+            verifier.apply(&updated, &gap_envelope),
+            Err(TrustRegistryError::GenerationGap)
+        ));
+
+        let stale_body = body_at(
+            5,
+            &[
+                (TrustEntryState::Revoked, [1; 64]),
+                (TrustEntryState::Active, [2; 64]),
+            ],
+        );
+        let stale_signature = admin.sign_trust_registry_update(&stale_body).expect("sign");
+        let mut stale_envelope = stale_body;
+        stale_envelope.extend_from_slice(&stale_signature);
+        assert!(matches!(
+            verifier.apply(&updated, &stale_envelope),
+            Err(TrustRegistryError::StaleGeneration)
+        ));
+    }
+
+    #[test]
+    fn rejects_revoked_reactivation_and_entry_removal() {
+        let admin = IdentitySecretKey::from_seed(&[77; 64]);
+        let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
+        let current_body = body(&[(TrustEntryState::Revoked, [1; 64])]);
+        let current_signature = admin
+            .sign_trust_registry_update(&current_body)
+            .expect("sign");
+        let mut current_envelope = current_body;
+        current_envelope.extend_from_slice(&current_signature);
+        let current = verifier
+            .verify_bootstrap(&current_envelope, 4)
+            .expect("bootstrap");
+
+        let active_body = body_at(5, &[(TrustEntryState::Active, [1; 64])]);
+        let active_signature = admin
+            .sign_trust_registry_update(&active_body)
+            .expect("sign");
+        let mut active_envelope = active_body;
+        active_envelope.extend_from_slice(&active_signature);
+        assert!(matches!(
+            verifier.apply(&current, &active_envelope),
+            Err(TrustRegistryError::RevokedReactivation)
+        ));
+
+        let empty_body = body_at(5, &[]);
+        let empty_signature = admin.sign_trust_registry_update(&empty_body).expect("sign");
+        let mut empty_envelope = empty_body;
+        empty_envelope.extend_from_slice(&empty_signature);
+        assert!(matches!(
+            verifier.apply(&current, &empty_envelope),
+            Err(TrustRegistryError::EntryRemoved)
+        ));
+        assert_eq!(current.generation(), 4);
     }
 
     #[test]

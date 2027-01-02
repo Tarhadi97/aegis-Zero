@@ -95,7 +95,6 @@ fn cloned_controllers_share_limits() {
     assert_eq!(clone.active_count(), Ok(0));
 }
 
-
 #[test]
 fn concurrent_acquisitions_never_exceed_global_capacity() {
     use std::sync::{

@@ -60,5 +60,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "trust_registry_envelope"
+path = "fuzz_targets/trust_registry_envelope.rs"
+test = false
+doc = false
+bench = false
+
 # Kept apart from the library, so that ordinary builds never need a fuzzer.
 [workspace]

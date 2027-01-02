@@ -369,8 +369,8 @@ mod tests {
         let mut envelope = body.clone();
         envelope.extend_from_slice(&signature);
         let verifier = TrustRegistryVerifier::new(admin.public_key(), [9; 32]);
-        let verified = verifier.verify_envelope(&envelope).expect("valid envelope");
-        assert_eq!(verified.generation(), 4);
+        let snapshot = verifier.verify_envelope(&envelope).expect("valid envelope");
+        assert_eq!(snapshot.generation(), 4);
 
         let mut tampered = envelope.clone();
         tampered[5] ^= 1;

@@ -57,6 +57,47 @@ tempat lain membuatnya ditolak.
    terpisah dari kunci server. Kejadian sesudah checkpoint terakhir belum
    terlindungi. Isi kejadian tidak dienkripsi.
 
+## Prosedur rotasi kunci induk
+
+Rotasi bukan satu transaksi memori. Aplikasi harus mengoordinasikan perubahan
+keyring dengan penyimpanan database, replika, dan backup. API vault ini tidak
+menyediakan transaksi, inventaris nasabah, atau penguncian lintas proses.
+
+1. **Siapkan kunci baru.** Ambil kunci baru dari KMS/HSM, tetapkan ID yang belum
+   pernah dipakai, dan simpan versi lama serta baru di pengelola kunci. Jangan
+   menimpa material kunci lama atau memakai ulang ID.
+2. **Buat keyring transisi.** Jadikan kunci baru sebagai current melalui
+   `Keyring::new(new_id, &new_master)`, lalu tambahkan kunci lama dengan
+   `add_old_key(old_id, &old_master)`. Batasi akses ke keyring ini selama
+   migrasi.
+3. **Inventarisasi dan validasi.** Ambil seluruh record wrapped-key dalam
+   snapshot yang konsisten. `master_key_id` hanya membaca label ID di header;
+   hasilnya bukan bukti autentikasi. Panggil `open_subject` sebelum
+   mempercayai atau memproses record.
+4. **Migrasikan per record.** Jalankan `rewrap_subject` dengan subject yang
+   benar. Simpan hasilnya menggunakan transaksi atau compare-and-swap terhadap
+   nilai wrapped-key lama, agar proses paralel tidak menimpa pembaruan yang
+   lebih baru. Jangan mengubah ciphertext nilai: kunci subject tetap sama.
+5. **Buat proses dapat dilanjutkan.** Catat kemajuan migrasi di penyimpanan
+   operasional yang tahan restart. Setelah crash, baca ulang record dari
+   database; jangan menganggap checkpoint kemajuan sebagai bukti bahwa
+   penyimpanan berhasil. Record yang sudah memakai ID baru boleh dilewati
+   setelah berhasil dibuka dengan keyring baru saja.
+6. **Verifikasi sebelum pensiun.** Pastikan semua record aktif telah berhasil
+   dibuka dengan keyring yang hanya berisi kunci baru. Periksa replika, antrean,
+   ekspor, snapshot, dan backup sesuai kebijakan retensi. Simpan laporan jumlah
+   record sukses, gagal, tertunda, dan pengecualian; selidiki setiap selisih.
+7. **Pensiunkan kunci lama secara terkontrol.** Jangan hapus kunci lama sampai
+   seluruh data yang masih harus dipulihkan—termasuk backup yang belum kedaluwarsa—
+   tidak lagi bergantung padanya. Uji pemulihan backup sebelum menghapus
+   material lama. Setelah pensiun, hapus material lama sesuai prosedur KMS/HSM
+   dan dokumentasikan persetujuannya.
+
+Jika ada record yang gagal dibuka atau ditulis, hentikan pensiun kunci lama.
+Pertahankan kedua kunci, simpan identitas record yang gagal tanpa membocorkan
+material kunci, lalu lakukan rekonsiliasi. Jangan menganggap rotasi selesai
+hanya karena semua record dalam satu batch berhasil.
+
 ## Yang tidak dilindungi
 
 - Server aplikasi yang sudah dikuasai penyerang: ia bisa memakai kunci.

@@ -14,7 +14,9 @@ fuzz_target!(|data: &[u8]| {
         let (_, wrapped) = old.create_subject(b"subject").expect("create fixture");
 
         let mut rotating = Keyring::new(2, &new_master);
-        rotating.add_old_key(1, &old_master).expect("retain old key");
+        rotating
+            .add_old_key(1, &old_master)
+            .expect("retain old key");
         let current_only = Keyring::new(2, &new_master);
         (rotating, current_only, wrapped)
     });
